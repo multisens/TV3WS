@@ -25,7 +25,10 @@ const SessionServiceSchema = z.object({
 // serviceName and a serviceId without an integer value are omitted
 // (C.3.2.2).
 export async function readCurrentService(): Promise<CurrentService | undefined> {
-    const [serviceContextId, hash] = await Promise.all([redis.get(SERVICE_ID_KEY), redis.hgetall(SERVICE_KEY)]);
+    const [serviceContextId, hash] = await Promise.all([
+        redis.get(SERVICE_ID_KEY),
+        redis.hgetall(SERVICE_KEY),
+    ]);
     if (!serviceContextId) {
         return undefined;
     }
