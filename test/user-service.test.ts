@@ -56,7 +56,7 @@ stub('mqtt-client', {
 process.env.USER_DATA_FILE = path.join(__dirname, '..', 'user-files', 'userData.json');
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const userAPI = require('../src/api/user').default;
+const userAPI = require('../src/api/users').default;
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { errorHandler } = require('../src/util') as typeof import('../src/util');

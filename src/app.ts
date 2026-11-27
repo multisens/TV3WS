@@ -6,8 +6,8 @@ import { apiNotFound, errorHandler } from './util';
 import clientIdentificationAPI from './api/client-identification';
 import dtvContextAPI from './api/dtv-context';
 import aopCommunicationAPI from './api/aop-communication';
-import userAPI from './api/user';
-import remoteDeviceAPI from './api/remote-device';
+import userAPI from './api/users';
+import remoteDeviceAPI from './api/remotedevice';
 import sensoryEffectAPI from './api/sensory-effect';
 import v100 from './v100.0';
 

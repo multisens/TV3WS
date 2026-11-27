@@ -2,7 +2,7 @@ import { RawData, WebSocket, WebSocketServer } from 'ws';
 import core from '../../core';
 import logger from '../../logger';
 import mqttClient, { TOPICS } from '../../mqtt-client';
-import { ReqBody } from '../../api/remote-device/service';
+import { ReqBody } from '../../api/remotedevice/service';
 import {
     Action,
     CapabilitiesMetadata,

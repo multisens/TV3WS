@@ -1,6 +1,6 @@
 import express, { Router, Request, Response, NextFunction } from 'express';
 import { returnError } from '../util';
-import remoteDevApi from './api/remote-device';
+import remoteDevApi from './api/remotedevice';
 import notificationsApi from './api/notifications';
 const router: Router = express.Router();
 

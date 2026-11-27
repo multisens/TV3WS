@@ -57,7 +57,7 @@ stub('mqtt-client', {
 });
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { default: remoteDeviceAPI } = require('../src/api/remote-device');
+const { default: remoteDeviceAPI } = require('../src/api/remotedevice');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const basic = require('../src/middleware/basic').default;
 // eslint-disable-next-line @typescript-eslint/no-var-requires

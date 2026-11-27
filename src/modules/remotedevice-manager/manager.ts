@@ -4,7 +4,7 @@ import logger from '../../logger';
 import mqttClient, { TOPICS } from '../../mqtt-client';
 import redis from '../../redis-client';
 import { execOrThrow } from '../../util/redis-result';
-import { ReqBody } from '../../api/remote-device/service';
+import { ReqBody } from '../../api/remotedevice/service';
 import { onAssociatedEnded } from '../associated-app';
 import { onClientBlocked } from '../client-revocation';
 import RemoteDevice, { AppNode } from './remote-device';
