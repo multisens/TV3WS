@@ -2,6 +2,7 @@ import logger from '../../logger';
 import mqttClient, { TOPICS } from '../../mqtt-client';
 import redis from '../../redis-client';
 import * as redisFunctions from '../../redis-functions';
+import { readCurrentServiceId, readCurrentServiceName, readCurrentUserId } from '../../modules/session';
 import { ApiError, execOrThrow } from '../../util';
 import { Expression, UsersIdList } from './types';
 
@@ -34,22 +35,10 @@ const AVATAR_KEY_PREFIX = 'avatar:';
 export const INFO_POPUP_TOPIC = 'aop/display/layers/popup/info';
 export const INFO_POPUP_TIMEOUT_MS = 5000;
 
-// The session is read from Redis on every call.
-const KEY_CURRENT_USER = 'session:current-user';
-const KEY_CURRENT_SERVICE = 'session:current-service-id';
-
-async function readCurrentUser(): Promise<string> {
-    return (await redis.get(KEY_CURRENT_USER)) ?? '';
-}
-
-async function readCurrentService(): Promise<string> {
-    return (await redis.get(KEY_CURRENT_SERVICE)) ?? '';
-}
-
 // The current service, or '' if users:index is not empty and no profile is
 // visible to it (user:{id}:consent).
 async function resolveActiveService(): Promise<string> {
-    const currentService = await readCurrentService();
+    const currentService = await readCurrentServiceId();
     if (!currentService) {
         return '';
     }
@@ -102,11 +91,11 @@ function matchExpression(fields: Record<string, string>, expr: Expression): bool
 // profile not visible to the current service; without a current profile,
 // an empty id.
 async function getCurrentUser(): Promise<string> {
-    const currentService = await readCurrentService();
+    const currentService = await readCurrentServiceId();
     if (!currentService) {
         throw new ApiError(300);
     }
-    const currentUser = await readCurrentUser();
+    const currentUser = await readCurrentUserId();
     if (!currentUser) {
         return '';
     }
@@ -120,7 +109,7 @@ async function getCurrentUser(): Promise<string> {
 // C.6.14.4 (Table C.73): 300 without a DTV service in use, 305 for a
 // nonexistent id, 405 for a profile not visible to the current service.
 async function setCurrentUser(uuid: string): Promise<void> {
-    const currentService = await readCurrentService();
+    const currentService = await readCurrentServiceId();
     if (!currentService) {
         throw new ApiError(300);
     }
@@ -235,7 +224,7 @@ async function getUserAttributes(uuid: string, scidParam: string | undefined, qu
 }
 
 async function checkConsent(avatarPath: string): Promise<AvatarAccess> {
-    const currentService = await readCurrentService();
+    const currentService = await readCurrentServiceId();
     const userIds = await redis.smembers('users:index');
 
     const pipeline = redis.pipeline();
@@ -324,9 +313,9 @@ async function notifyUserOfWrite(uuid: string, scid: string): Promise<void> {
     try {
         const [nickname, currentService] = await Promise.all([
             redis.hget(`user:${uuid}`, 'nickname'),
-            readCurrentService(),
+            readCurrentServiceId(),
         ]);
-        const serviceName = scid === currentService ? await redis.hget('session:current-service', 'serviceName') : null;
+        const serviceName = scid === currentService ? await readCurrentServiceName() : null;
         const broadcaster = serviceName || scid;
         const value = nickname
             ? `A emissora ${broadcaster} atualizou os dados do perfil ${nickname}.`
