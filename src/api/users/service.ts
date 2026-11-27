@@ -3,17 +3,17 @@ import mqttClient, { TOPICS } from '../../mqtt-client';
 import redis from '../../redis-client';
 import * as redisFunctions from '../../redis-functions';
 import { ApiError, execOrThrow } from '../../util';
-import { Expression, UserAttributes, UsersIdList } from './types';
+import { Expression, UsersIdList } from './types';
 
 export type AttributeResult =
     | { kind: 'text'; value: string }
     | { kind: 'json'; attrs: Record<string, string> };
 
-// C.6.14.6: whether the file is the avatar of a profile visible to the
-// service ('granted'); only of profiles not visible: 'no-consent' (405,
-// Table C.75); of no profile: 'no-owner' (305). The service checked is the
-// current one (session:current-service-id), not the <service-context-id> of
-// the URL.
+// ABNT NBR 25608, C.6.14.6: whether the file is the avatar of a profile
+// visible to the service ('granted'); only of profiles not visible:
+// 'no-consent' (405, Table C.75); of no profile: 'no-owner' (305). The
+// service checked is the current one (session:current-service-id), not the
+// <service-context-id> of the URL.
 export type AvatarAccess = 'granted' | 'no-consent' | 'no-owner';
 
 type FileData = { size: number; mime: string; name: string; file: string };
@@ -333,7 +333,7 @@ async function notifyUserOfWrite(uuid: string, scid: string): Promise<void> {
             : `A emissora ${broadcaster} atualizou os dados do perfil.`;
         mqttClient.publish(INFO_POPUP_TOPIC, JSON.stringify({ value, timeout: INFO_POPUP_TIMEOUT_MS }), false);
     } catch (err) {
-        logger.error(`[C.6.14.5] atributos de ${uuid} gravados, mas o aviso ao usuario nao saiu: ${(err as Error)?.message}`);
+        logger.error(`[C.6.14.5] attributes of ${uuid} written, but the notice to the viewer failed: ${(err as Error)?.message}`);
     }
 }
 
@@ -356,5 +356,12 @@ async function getFile(name: string): Promise<FileData | undefined> {
     };
 }
 
-
-export default { getCurrentUser, setCurrentUser, getUserList, getUserAttributes, checkConsent, getFile, writeBroadcasterAttrs };
+export default {
+    getCurrentUser,
+    setCurrentUser,
+    getUserList,
+    getUserAttributes,
+    checkConsent,
+    getFile,
+    writeBroadcasterAttrs,
+};

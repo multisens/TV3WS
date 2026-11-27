@@ -34,8 +34,8 @@ async function createWebSocket(body: ReqBody, registeredBy: string): Promise<Res
     };
 }
 
-// C.6.15.2: replaces the class and the supported types of the registry of
-// the handle; false if there is none.
+// ABNT NBR 25608, C.6.15.2: replaces the class and the supported types of
+// the registry of the handle; false if there is none.
 function updateWebSocket(handle: string, body: ReqBody): Promise<boolean> {
     return manager.updateRemoteDevice(handle, body);
 }

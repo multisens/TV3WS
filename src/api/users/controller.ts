@@ -23,9 +23,10 @@ async function POSTUserList(req: Request, res: Response): Promise<void> {
     res.status(200).json(response);
 }
 
-// C.6.14.2: with an attribute in the query, its value as plain text;
-// without, JSON with every attribute (basic and broadcaster) in the given
-// service context. Business errors (300, 305, 405) are thrown as ApiError.
+// ABNT NBR 25608, C.6.14.2: with an attribute in the query, its value as
+// plain text; without, JSON with every attribute (basic and broadcaster) in
+// the given service context. Business errors (300, 305, 405) are thrown as
+// ApiError.
 async function GETUserAttribute(req: Request, res: Response): Promise<void> {
     const uuid = req.params.userid;
     if (!uuid) {
@@ -94,4 +95,11 @@ async function POSTUserAttributes(req: Request, res: Response): Promise<void> {
     res.status(200).json(changed);
 }
 
-export default { GETCurrentUser, POSTCurrentUser, POSTUserList, GETUserAttribute, GETUserFile, POSTUserAttributes };
+export default {
+    GETCurrentUser,
+    POSTCurrentUser,
+    POSTUserList,
+    GETUserAttribute,
+    GETUserFile,
+    POSTUserAttributes,
+};

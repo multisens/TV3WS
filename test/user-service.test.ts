@@ -394,7 +394,7 @@ test('C.6.14.5: falha ao montar o aviso (Redis) depois da gravacao: a API respon
         console.error = errorOrig;
     }
     assert.deepEqual(infos(), []);
-    assert.ok(logs.some(l => l.includes('aviso ao usuario nao saiu') && l.includes('redis caiu')), logs.join(' | '));
+    assert.ok(logs.some(l => l.includes('notice to the viewer failed') && l.includes('redis caiu')), logs.join(' | '));
 });
 
 function stub(rel: string, exports: object): void {
