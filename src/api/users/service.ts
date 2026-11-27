@@ -1,9 +1,21 @@
 import logger from '../../logger';
 import mqttClient, { TOPICS } from '../../mqtt-client';
-import redis from '../../redis-client';
 import * as redisFunctions from '../../redis-functions';
+import {
+    isProfileVisible,
+    listProfileIds,
+    profileExists,
+    readAvatarImage,
+    readBasicAttribute,
+    readBasicAttributes,
+    readBasicAttributesOf,
+    readBroadcasterAttribute,
+    readBroadcasterAttributes,
+    readProfileAvatars,
+    visibleProfileIds,
+} from '../../modules/profiles';
 import { readCurrentService, readCurrentServiceId, readCurrentUserId } from '../../modules/session';
-import { ApiError, execOrThrow } from '../../util';
+import { ApiError } from '../../util';
 import { Expression, UsersIdList } from './types';
 
 export type AttributeResult =
@@ -26,8 +38,6 @@ const PROTECTED_BASICS = ['id', 'nickname', 'parentalControl', 'maxContentRating
 // 20 MB).
 const PRIVATE_AREA_QUOTA_BYTES = 20 * 1024 * 1024;
 
-const AVATAR_KEY_PREFIX = 'avatar:';
-
 // Table C.74, "Restrictions": "it is necessary to notify the user that the
 // application wants to change/add the attribute". An informative notice
 // after writing, without confirmation; not retained, so that an old notice
@@ -35,25 +45,21 @@ const AVATAR_KEY_PREFIX = 'avatar:';
 export const INFO_POPUP_TOPIC = 'aop/display/layers/popup/info';
 export const INFO_POPUP_TIMEOUT_MS = 5000;
 
-// The current service, or '' if users:index is not empty and no profile is
-// visible to it (user:{id}:consent).
+// The current service, or '' if there are profiles and none is visible to
+// it.
 async function resolveActiveService(): Promise<string> {
     const currentService = await readCurrentServiceId();
     if (!currentService) {
         return '';
     }
 
-    const userIds = await redis.smembers('users:index');
+    const userIds = await listProfileIds();
     if (userIds.length === 0) {
         return currentService;
     }
 
-    const pipeline = redis.pipeline();
-    userIds.forEach(id => pipeline.sismember(`user:${id}:consent`, currentService));
-    const results = await execOrThrow(pipeline);
-
-    const known = results.some(r => r === 1);
-    return known ? currentService : '';
+    const visibleIds = await visibleProfileIds(currentService);
+    return visibleIds.length > 0 ? currentService : '';
 }
 
 function compareValues(userVal: string, op: string, filterVal: string): boolean {
@@ -99,7 +105,7 @@ async function getCurrentUser(): Promise<string> {
     if (!currentUser) {
         return '';
     }
-    const visible = await isUserVisible(currentUser, currentService);
+    const visible = await isProfileVisible(currentUser, currentService);
     if (!visible) {
         throw new ApiError(405);
     }
@@ -126,25 +132,14 @@ async function getUserList(body: Expression): Promise<UsersIdList> {
         throw new ApiError(300);
     }
 
-    const userIds = await redis.smembers('users:index');
-
-    const consentPipeline = redis.pipeline();
-    userIds.forEach(id => consentPipeline.smembers(`user:${id}:consent`));
-    const consentResults = await execOrThrow(consentPipeline) as string[][];
-
-    const eligibleIds = userIds.filter((_, i) => {
-        const consent = consentResults[i] ?? [];
-        return consent.includes(currentService);
-    });
+    const eligibleIds = await visibleProfileIds(currentService);
 
     // Optional body (C.6.14.1): absent or {} returns every eligible profile.
     if (!body || Object.keys(body).length === 0 || eligibleIds.length === 0) {
         return { users: eligibleIds.map(id => ({ id })) };
     }
 
-    const fieldsPipeline = redis.pipeline();
-    eligibleIds.forEach(id => fieldsPipeline.hgetall(`user:${id}`));
-    const fieldsResults = await execOrThrow(fieldsPipeline) as Record<string, string>[];
+    const fieldsResults = await readBasicAttributesOf(eligibleIds);
 
     let matched: string[];
     try {
@@ -177,21 +172,15 @@ async function resolveScid(scidParam?: string): Promise<string> {
 // Common checks of C.6.14.2 and C.6.14.5: the user exists (305) and the
 // profile is visible to the given service (405).
 async function assertUserVisible(uuid: string, scid: string): Promise<void> {
-    const exists = await redis.sismember('users:index', uuid);
+    const exists = await profileExists(uuid);
     if (!exists) {
         throw new ApiError(305, `user ${uuid} does not exist`);
     }
 
-    const visible = await isUserVisible(uuid, scid);
+    const visible = await isProfileVisible(uuid, scid);
     if (!visible) {
         throw new ApiError(405);
     }
-}
-
-// Whether the profile is visible to the service (user:{id}:consent).
-async function isUserVisible(uuid: string, scid: string): Promise<boolean> {
-    const hasConsent = await redis.sismember(`user:${uuid}:consent`, scid);
-    return hasConsent === 1;
 }
 
 // C.6.14.2: an attribute in the query (the key is the name; also
@@ -207,9 +196,9 @@ async function getUserAttributes(uuid: string, scidParam: string | undefined, qu
         : (keys.length > 0 ? keys[0] : undefined);
 
     if (atname) {
-        const basic = await redis.hget(`user:${uuid}`, atname);
+        const basic = await readBasicAttribute(uuid, atname);
         const fromBroadcaster = basic === null
-            ? await redis.hget(`user:${uuid}:broadcaster-attrs:${scid}`, atname)
+            ? await readBroadcasterAttribute(uuid, scid, atname)
             : null;
         const value = basic ?? fromBroadcaster;
         if (value === null) {
@@ -218,28 +207,19 @@ async function getUserAttributes(uuid: string, scidParam: string | undefined, qu
         return { kind: 'text', value };
     }
 
-    const basics = await redis.hgetall(`user:${uuid}`);
-    const broadcaster = await redis.hgetall(`user:${uuid}:broadcaster-attrs:${scid}`);
+    const basics = await readBasicAttributes(uuid);
+    const broadcaster = await readBroadcasterAttributes(uuid, scid);
     return { kind: 'json', attrs: { ...basics, ...broadcaster } };
 }
 
 async function checkConsent(avatarPath: string): Promise<AvatarAccess> {
     const currentService = await readCurrentServiceId();
-    const userIds = await redis.smembers('users:index');
-
-    const pipeline = redis.pipeline();
-    userIds.forEach(id => {
-        pipeline.hget(`user:${id}`, 'avatar');
-        pipeline.sismember(`user:${id}:consent`, currentService);
-    });
-    const results = await execOrThrow(pipeline);
+    const profiles = await readProfileAvatars(currentService);
 
     let owned = false;
-    for (let i = 0; i < userIds.length; i++) {
-        const avatar = results[i * 2] as string | null;
-        const hasConsent = results[i * 2 + 1];
-        if (avatar === avatarPath) {
-            if (hasConsent) {
+    for (const profile of profiles) {
+        if (profile.avatar === avatarPath) {
+            if (profile.visible) {
                 return 'granted';
             }
             owned = true;
@@ -264,7 +244,6 @@ async function writeBroadcasterAttrs(uuid: string, scidParam: string | undefined
         }
     }
 
-    const key = `user:${uuid}:broadcaster-attrs:${scid}`;
     const changed: Record<string, string> = {};
     const toSet: Record<string, string> = {};
     const toDel: string[] = [];
@@ -280,7 +259,7 @@ async function writeBroadcasterAttrs(uuid: string, scidParam: string | undefined
 
     // Measures the resulting hash before writing, to answer with the quota
     // message; the Redis function checks the same limit again, atomically.
-    const current = await redis.hgetall(key);
+    const current = await readBroadcasterAttributes(uuid, scid);
     const merged: Record<string, string> = { ...current, ...toSet };
     toDel.forEach(k => delete merged[k]);
     const size = Object.entries(merged).reduce((n, [k, v]) => n + Buffer.byteLength(k) + Buffer.byteLength(v), 0);
@@ -312,7 +291,7 @@ function attributesChanged(before: Record<string, string>, toSet: Record<string,
 async function notifyUserOfWrite(uuid: string, scid: string): Promise<void> {
     try {
         const [nickname, currentService] = await Promise.all([
-            redis.hget(`user:${uuid}`, 'nickname'),
+            readBasicAttribute(uuid, 'nickname'),
             readCurrentService(),
         ]);
         let broadcaster = scid;
@@ -328,15 +307,11 @@ async function notifyUserOfWrite(uuid: string, scid: string): Promise<void> {
     }
 }
 
-function avatarKey(name: string): string {
-    return AVATAR_KEY_PREFIX + name;
-}
-
 // The image of the avatar set with this name; undefined if the set has none
 // (305, Table C.75). Table C.75: Content-Type by the media type of the image.
 async function getFile(name: string): Promise<FileData | undefined> {
-    const image = await redis.hgetall(avatarKey(name));
-    if (image.body === undefined || image.type === undefined) {
+    const image = await readAvatarImage(name);
+    if (image === undefined) {
         return undefined;
     }
     return {
