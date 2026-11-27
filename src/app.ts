@@ -4,6 +4,7 @@ import basic from './middleware/basic';
 import { apiNotFound, errorHandler } from './util';
 
 import clientIdentificationAPI from './api/client-identification';
+import dtvContextAPI from './api/dtv-context';
 import aopCommunicationAPI from './api/aop-communication';
 import userAPI from './api/user';
 import remoteDeviceAPI from './api/remote-device';
@@ -35,6 +36,7 @@ app.use("/tv3/:serviceContextId/users", userAPI);
 app.use("/tv3/remote-device", remoteDeviceAPI);
 app.use("/tv3/sensory-effect-renderers", sensoryEffectAPI);
 // C.6.8 (/tv3/bind-context) is not served here.
+app.use("/tv3", dtvContextAPI);
 app.use("/tv3", aopCommunicationAPI);
 app.use("/tv3", clientIdentificationAPI);
 
