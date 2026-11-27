@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import logger from '../../logger';
-import * as manager from '../../modules/auth-manager/manager';
-import Client, { ClientClass, PairingMaterial } from '../../modules/auth-manager/client';
+import * as manager from '../../modules/auth-manager';
+import { Client, ClientClass, PairingMaterial } from '../../modules/auth-manager';
 import redis from '../../redis-client';
 import service, { pairingMethods, Reservation } from './service';
 import { returnError, aes128ECBEncrypt, base64UrlDecode, base64UrlEncode, aes128ECBDecrypt } from '../../util';

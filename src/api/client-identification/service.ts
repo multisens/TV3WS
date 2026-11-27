@@ -1,5 +1,5 @@
 import * as crypto from 'crypto';
-import Client from '../../modules/auth-manager/client';
+import { Client } from '../../modules/auth-manager';
 import * as core from '../../core';
 import logger from '../../logger';
 import { base64UrlEncode, base64UrlDecode, sha256Encrypt, aes128ECBEncrypt, createECDHKeys } from '../../util';
