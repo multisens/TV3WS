@@ -1,8 +1,8 @@
 import { Request, Response } from 'express';
 import logger from '../../logger';
+import { isAssociatedOrigin } from '../../modules/associated-app';
 import * as manager from '../../modules/auth-manager';
 import { Client, ClientClass, PairingMaterial } from '../../modules/auth-manager';
-import redis from '../../redis-client';
 import service, { pairingMethods, Reservation } from './service';
 import { returnError, aes128ECBEncrypt, base64UrlDecode, base64UrlEncode, aes128ECBDecrypt } from '../../util';
 import { serverCert } from '../../tls';
@@ -29,10 +29,6 @@ type AuthorizeParams = {
 // A checked /tv3/token request: the client and, when it came by
 // challenge-response, the pairing material already taken from it.
 type ValidToken = { client: Client; pairing?: PairingMaterial };
-
-// Origins of the running associated applications, with the service context
-// of each.
-const ASSOCIATED_ORIGINS_KEY = 'origins:associated';
 
 async function GETAuthorize(req: Request, res: Response): Promise<void> {
     logger.debug('Received call to /authorize');
@@ -261,8 +257,8 @@ async function classifyClient(req: Request, pm: string | undefined): Promise<Cli
 
     const origin = req.get('Origin');
     if (origin) {
-        const scid = await redis.hget(ASSOCIATED_ORIGINS_KEY, origin);
-        if (scid !== null) {
+        const associated = await isAssociatedOrigin(origin);
+        if (associated) {
             return 'associated';
         }
     }

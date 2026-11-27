@@ -14,6 +14,7 @@ import { AddressInfo } from 'net';
 import { Server } from 'http';
 import { randomUUID, randomBytes, createHash, createCipheriv, createDecipheriv, createECDH } from 'crypto';
 import express from 'express';
+import { createFakeMqtt, TOPICS } from './helpers/fake-mqtt';
 import { createFakeRedis } from './helpers/fake-redis';
 import { ApiJson } from './helpers/api-json';
 import './helpers/jwt-env';
@@ -27,6 +28,9 @@ const fake = createFakeRedis();
 
 const fakeRedis = fake.redis;
 const store = fake.store;
+
+// The associated-app module subscribes to MQTT when loaded; no broker.
+const mqtt = createFakeMqtt();
 
 // Answer of the "viewer" to the authorization pop-up, and count of pop-ups.
 let viewerAnswer = true;
@@ -54,6 +58,7 @@ const fakeCore = {
 
 stub('redis-client', { default: fakeRedis });
 stub('core', { ...fakeCore, default: fakeCore });
+stub('mqtt-client', { default: mqtt.mqttClient, TOPICS, client: mqtt.client });
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const router = require('../src/api/client-identification').default;

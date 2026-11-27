@@ -4,8 +4,10 @@ import mqttClient from '../../mqtt-client';
 import redis from '../../redis-client';
 
 // The running broadcaster application, read from session:current-app at each
-// call, and the changes of its state, published by the Application
-// Lifecycle Manager (ABNT NBR 25608, Section 6).
+// call, the origins of the associated applications, read from
+// origins:associated, and the changes of the state of the application,
+// published by the Application Lifecycle Manager (ABNT NBR 25608,
+// Section 6).
 
 export type Application = {
     serviceContextId: string;
@@ -32,6 +34,7 @@ const CurrentAppSchema = z.object({
 
 const APPLICATION_STATE_TOPIC = 'aop/application-lifecycle-manager/application-state';
 const CURRENT_APP_KEY = 'session:current-app';
+const ASSOCIATED_ORIGINS_KEY = 'origins:associated';
 
 const startedListeners: StartedListener[] = [];
 const endedListeners: EndedListener[] = [];
@@ -44,6 +47,13 @@ export async function currentAssociatedId(): Promise<string | undefined> {
         return undefined;
     }
     return associatedIdOf(CurrentAppSchema.parse(hash));
+}
+
+// Whether the origin is the own origin of a running broadcaster application
+// bound to a DTV service context.
+export async function isAssociatedOrigin(origin: string): Promise<boolean> {
+    const serviceContextId = await redis.hget(ASSOCIATED_ORIGINS_KEY, origin);
+    return serviceContextId !== null;
 }
 
 // Registers a function called with each application that starts.
