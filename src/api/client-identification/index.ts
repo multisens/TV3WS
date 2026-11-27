@@ -1,6 +1,8 @@
 import express, { Router } from 'express';
 import controller from './controller';
 
+// APIs for client identification and authorization (ABNT NBR 25608,
+// C.6.1).
 const router: Router = express.Router();
 
 // C.6.1.2 Client authorization
