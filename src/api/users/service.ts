@@ -2,7 +2,7 @@ import logger from '../../logger';
 import mqttClient, { TOPICS } from '../../mqtt-client';
 import redis from '../../redis-client';
 import * as redisFunctions from '../../redis-functions';
-import { readCurrentServiceId, readCurrentServiceName, readCurrentUserId } from '../../modules/session';
+import { readCurrentService, readCurrentServiceId, readCurrentUserId } from '../../modules/session';
 import { ApiError, execOrThrow } from '../../util';
 import { Expression, UsersIdList } from './types';
 
@@ -306,17 +306,19 @@ function attributesChanged(before: Record<string, string>, toSet: Record<string,
     return Object.entries(toSet).some(([k, v]) => before[k] !== v) || toDel.some(k => k in before);
 }
 
-// <service> is the serviceName of the current service if the write is on it
-// and the name exists; otherwise, the id of the service. A failure of the
-// notice is only logged.
+// <service> is the serviceName of the current service (Table C.8) if the
+// write is on it and the name exists; otherwise, the id of the service. A
+// failure of the notice is only logged.
 async function notifyUserOfWrite(uuid: string, scid: string): Promise<void> {
     try {
         const [nickname, currentService] = await Promise.all([
             redis.hget(`user:${uuid}`, 'nickname'),
-            readCurrentServiceId(),
+            readCurrentService(),
         ]);
-        const serviceName = scid === currentService ? await readCurrentServiceName() : null;
-        const broadcaster = serviceName || scid;
+        let broadcaster = scid;
+        if (currentService?.serviceContextId === scid && currentService.serviceName !== undefined) {
+            broadcaster = currentService.serviceName;
+        }
         const value = nickname
             ? `A emissora ${broadcaster} atualizou os dados do perfil ${nickname}.`
             : `A emissora ${broadcaster} atualizou os dados do perfil.`;

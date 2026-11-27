@@ -299,7 +299,7 @@ test('C.6.14.5: gravacao com mudanca publica o aviso (nao retido) com o id do se
 
 test('C.6.14.5: o nome do servico corrente (session:current-service) quando a gravacao e nele; outro scid, o id dele', async () => {
     seedProfiles('svc-a');
-    store.set('session:current-service', { serviceContextId: 'x', serviceName: 'Canal Teste', serviceId: '' });
+    store.set('session:current-service', { serviceContextId: 'svc-a', serviceName: 'Canal Teste', serviceId: '' });
     store.set(`user:${U1}:consent`, new Set(['svc-a', 'svc-b']));
     published.length = 0;
     try {
@@ -312,11 +312,18 @@ test('C.6.14.5: o nome do servico corrente (session:current-service) quando a gr
             'A emissora svc-b atualizou os dados do perfil Um.',
         ]);
         // Empty name (the testbed does not publish aop/services): the id.
-        store.set('session:current-service', { serviceContextId: 'x', serviceName: '', serviceId: '' });
+        store.set('session:current-service', { serviceContextId: 'svc-a', serviceName: '', serviceId: '' });
         published.length = 0;
         assert.equal((await call('POST', `/svc-a/users/${U1}`, { a: '4' })).status, 200);
         assert.equal(JSON.parse(infos()[0][1]).value, 'A emissora svc-a atualizou os dados do perfil Um.');
-    } finally { store.delete('session:current-service'); }
+        // Record of another service (not yet rewritten): the id.
+        store.set('session:current-service', { serviceContextId: 'svc-b', serviceName: 'Outro Canal', serviceId: '' });
+        published.length = 0;
+        assert.equal((await call('POST', `/svc-a/users/${U1}`, { a: '5' })).status, 200);
+        assert.equal(JSON.parse(infos()[0][1]).value, 'A emissora svc-a atualizou os dados do perfil Um.');
+    } finally {
+        store.delete('session:current-service');
+    }
 });
 
 test('C.6.14.5: perfil sem apelido -> "...dados do perfil."', async () => {

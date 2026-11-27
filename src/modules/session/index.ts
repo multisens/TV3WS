@@ -62,9 +62,3 @@ export async function readCurrentService(): Promise<CurrentService | undefined> 
     }
     return service;
 }
-
-// The serviceName field of the session record, whatever service it is of;
-// null without one.
-export function readCurrentServiceName(): Promise<string | null> {
-    return redis.hget(CURRENT_SERVICE_KEY, 'serviceName');
-}
