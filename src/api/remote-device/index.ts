@@ -4,6 +4,7 @@ import { RegisterBodySchema } from './schema';
 import { validateSchema } from '../../util';
 import { requireClientId } from '../../modules/client-identity';
 
+// Remote device communication APIs (ABNT NBR 25608, C.6.15).
 const router: Router = express.Router();
 
 // C.6.15.2 Registering a remote device

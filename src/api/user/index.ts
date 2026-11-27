@@ -1,7 +1,8 @@
 import express, { Router } from 'express';
 import controller from './controller';
 
-// mergeParams allows /:serviceContextId from parent router to be visible here
+// TV 3.0 Users APIs (ABNT NBR 25608, C.6.14). mergeParams makes the
+// :serviceContextId of the parent router visible here.
 const router: Router = express.Router({ mergeParams: true });
 
 // C.6.14.1 Obtaining a list of user ids
