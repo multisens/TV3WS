@@ -3,8 +3,7 @@ import { z } from 'zod';
 import logger from './logger';
 import { client } from './mqtt-client';
 import { Application, onAssociatedEnded, onAssociatedStarted } from './modules/associated-app';
-import { associateAppNodes, disassociateAppNodes } from './modules/remotedevice-manager/manager';
-import { AppNode } from './modules/remotedevice-manager/remote-device';
+import { AppNode, associateAppNodes, disassociateAppNodes } from './modules/remotedevice-manager';
 import redis from './redis-client';
 
 // Before the globals, which read the environment.

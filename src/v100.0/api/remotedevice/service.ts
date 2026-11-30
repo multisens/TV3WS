@@ -1,6 +1,5 @@
 import { ApiError, positiveIntFromEnv } from '../../../util';
-import { entryPointUrl, isEntryServerListening, localEntryPointUrl } from '../../modules/remote-device/entry-server';
-import { registries } from '../../modules/remote-device/manager';
+import { entryPointUrl, isEntryServerListening, localEntryPointUrl, registries } from '../../modules/remote-device';
 import { LocalClient } from '../../util/client';
 import { RegisterBody } from './schema';
 

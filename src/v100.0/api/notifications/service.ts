@@ -1,6 +1,5 @@
 import { ApiError } from '../../../util';
-import { listeners } from '../../modules/notifications/listeners';
-import { isNotificationServerListening, listenerUrl } from '../../modules/notifications/server';
+import { isNotificationServerListening, listenerUrl, listeners } from '../../modules/notifications';
 
 // C.6.2.2, Table C.5
 export type RegisterListenerResponse = {

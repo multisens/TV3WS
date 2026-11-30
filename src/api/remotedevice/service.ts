@@ -1,6 +1,15 @@
 import { v4 as uuidv4 } from 'uuid';
-import * as manager from '../../modules/remotedevice-manager/manager';
-import { closeEntryPoint, openLocalEntryPoint, openRemoteDeviceEntryPoint } from '../../modules/remotedevice-manager/entry-point';
+import {
+    RemoteDevice,
+    addRemoteDevice,
+    closeEntryPoint,
+    getDeviceByHandle,
+    getDevicesByClass,
+    openLocalEntryPoint,
+    openRemoteDeviceEntryPoint,
+    removeRemoteDevice,
+    updateRemoteDevice,
+} from '../../modules/remotedevice-manager';
 import { ApiError } from '../../util';
 import logger from '../../logger';
 import { Device } from './types';
@@ -13,8 +22,6 @@ export type Response = {
     url: string;
 };
 
-type RemoteDevice = NonNullable<ReturnType<typeof manager.getDeviceByHandle>>;
-
 // Opening of the local entry point of each device, shared by simultaneous
 // requests for the same device.
 const pendingLocalEntryPoints = new Map<string, Promise<string>>();
@@ -25,7 +32,7 @@ async function createWebSocket(body: ReqBody, registeredBy: string): Promise<Res
     const wsServer = await openRemoteDeviceEntryPoint();
     const uuid = uuidv4();
 
-    const device = await manager.addRemoteDevice(body, uuid, wsServer, registeredBy);
+    const device = await addRemoteDevice(body, uuid, wsServer, registeredBy);
     logger.info(`Remote device ${device.getHandle()} registered.`);
 
     return {
@@ -37,11 +44,11 @@ async function createWebSocket(body: ReqBody, registeredBy: string): Promise<Res
 // ABNT NBR 25608, C.6.15.2: replaces the class and the supported types of
 // the registry of the handle; false if there is none.
 function updateWebSocket(handle: string, body: ReqBody): Promise<boolean> {
-    return manager.updateRemoteDevice(handle, body);
+    return updateRemoteDevice(handle, body);
 }
 
 function deleteWebSocket(handle: string): Promise<boolean> {
-    return manager.removeRemoteDevice(handle);
+    return removeRemoteDevice(handle);
 }
 
 // Returns the URL of the local entry point of the device, opening it when
@@ -67,7 +74,7 @@ function ensureLocalEntryPoint(device: RemoteDevice): Promise<string> {
 async function openLocalEntryPointFor(device: RemoteDevice): Promise<string> {
     const handle = device.getHandle();
     const wsServer = await openLocalEntryPoint();
-    if (manager.getDeviceByHandle(handle) !== device) {
+    if (getDeviceByHandle(handle) !== device) {
         closeEntryPoint(wsServer);
         throw new ApiError(101, `handle ${handle} does not exist`);
     }
@@ -78,7 +85,7 @@ async function openLocalEntryPointFor(device: RemoteDevice): Promise<string> {
 // C.6.15.5: the devices of the class, each one with the URL of its local
 // entry point.
 async function getRemoteDevicesWithUrl(classId: string): Promise<Device[] | undefined> {
-    const devices = manager.getDevicesByClass(classId);
+    const devices = getDevicesByClass(classId);
     if (!devices) {
         return undefined;
     }
