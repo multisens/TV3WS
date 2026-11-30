@@ -2,6 +2,8 @@ import { RawData, WebSocket, WebSocketServer } from 'ws';
 import core from '../../core';
 import logger from '../../logger';
 import mqttClient, { TOPICS } from '../../mqtt-client';
+import { Application } from '../associated-app';
+import { AppNode } from '../doc-nodes';
 import {
     Action,
     CapabilitiesMetadata,
@@ -22,20 +24,7 @@ enum InterfaceType {
     port = 'port',
 }
 
-enum NodeType {
-    media = 'media',
-    context = 'context',
-    switch = 'switch',
-}
-
 type PropertiesType = { name: string; value: string }[];
-
-export type AppNode = {
-    id: string;
-    type: NodeType;
-    mimeType: string;
-    device: string;
-};
 
 export type NodeInterface = {
     id: string;
@@ -63,6 +52,8 @@ export default class RemoteDevice {
     protected bridge: boolean;
     protected topicPrefix?: string;
     protected node?: AppNode;
+    // The application of the document of the node.
+    protected application?: Application;
     protected interfaceIds?: string[];
     protected properties: Map<string, string>;
 
@@ -135,13 +126,14 @@ export default class RemoteDevice {
 
     // Subscribes the preparation and presentation events of the node of the
     // application, which the device presents.
-    public setNode(node: AppNode): void {
+    public setNode(node: AppNode, application: Application): void {
         logger.info(`Associating node ${node.id} to device ${this.handle}.`);
         this.node = node;
+        this.application = application;
 
         const docTopic = mqttClient.parseTopic(TOPICS.app_doc, {
-            serviceId: core.app.sid,
-            appId: core.app.id,
+            serviceId: application.serviceContextId,
+            appId: application.appId,
         });
         const ids = node.id.split('.');
         this.topicPrefix = `${docTopic}/${ids.join('/')}`;
@@ -165,7 +157,14 @@ export default class RemoteDevice {
         this.subscribed = false;
         this.interfaceIds = undefined;
         this.node = undefined;
+        this.application = undefined;
         this.topicPrefix = '';
+    }
+
+    // The application of the node the device presents; undefined without a
+    // node.
+    public getNodeApplication(): Application | undefined {
+        return this.application;
     }
 
     public addLocalEntryPoint(lwss: WebSocketServer): void {
@@ -298,7 +297,7 @@ export default class RemoteDevice {
             }
             const data: ActionMetadata = {
                 nodeId: this.node?.id ?? '',
-                appId: core.app.id,
+                appId: this.application?.appId ?? '',
                 eventType: parsed.eventType as EventType,
                 action: parsed.action as Action,
             };
@@ -314,7 +313,7 @@ export default class RemoteDevice {
     protected nodeMetadata(): NodeMetadata {
         const data: NodeMetadata = {
             nodeId: this.node?.id ?? '',
-            appId: core.app.id,
+            appId: this.application?.appId ?? '',
             type: this.node?.mimeType ?? '',
         };
         if (this.properties.has(SRC_PROPERTY)) {

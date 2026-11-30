@@ -33,7 +33,7 @@ function stub(rel: string, exports: object): void {
     m.exports = { __esModule: true, ...exports };
     require.cache[file] = m;
 }
-const fakeCore = { app: { sid: '', id: '', nodes: [] }, server: { url: 'localhost' } };
+const fakeCore = { server: { url: 'localhost' } };
 stub('redis-client', { default: fake.redis });
 stub('core', { default: fakeCore });
 const topicHandlers = new Map<string, ((m: string, t?: string) => void)[]>();
@@ -56,8 +56,8 @@ stub('mqtt-client', {
                 topicHandlers.delete(t);
             }
         },
-        parseTopic(t: string): string {
-            return t;
+        parseTopic(t: string, params: Record<string, string>): string {
+            return t.split('/').map(level => params[level.slice(1)] ?? level).join('/');
         },
     },
     TOPICS: { devices: 'aop/devices', app_doc: 'aop/:serviceId/:appId/doc' },
@@ -163,6 +163,10 @@ const expectError = (r: { status: number; json?: { error?: number } }, code: num
     assert.equal(r.json?.error, code, JSON.stringify(r.json));
 };
 const BODY = { deviceClass: 'teste', supportedTypes: ['light'] };
+// The application of the nodes of the tests of node association, and the
+// prefix of the topics of its document.
+const NODE_APP = { serviceContextId: 'urn:tv30:service:n', appId: 'app-n' };
+const NODE_APP_DOC = `aop/${NODE_APP.serviceContextId}/${NODE_APP.appId}/doc`;
 // The negotiated version, as the edge passes it on.
 const V100 = { 'X-TV30-API-Version': '100.0' };
 
@@ -526,9 +530,9 @@ test('interfaces do no que nao sao JSON ou nao sao lista: descartadas, sem derru
     const r = await call('POST', '/', BODY);
     assert.equal(r.status, 200, JSON.stringify(r.json));
     const device = manager.getDeviceByHandle(r.json.handle)!;
-    device.setNode({ id: 'n', type: 'media' as never, mimeType: 'light', device: r.json.handle });
-    assert.doesNotThrow(() => deliver('aop/:serviceId/:appId/doc/n/interfaces', '[{"id": '));
-    assert.doesNotThrow(() => deliver('aop/:serviceId/:appId/doc/n/interfaces', '{}'));
+    device.setNode({ id: 'n', type: 'media', mimeType: 'light', device: r.json.handle }, NODE_APP);
+    assert.doesNotThrow(() => deliver(`${NODE_APP_DOC}/n/interfaces`, '[{"id": '));
+    assert.doesNotThrow(() => deliver(`${NODE_APP_DOC}/n/interfaces`, '{}'));
     assert.equal((await call('DELETE', `/${r.json.handle}`)).status, 200);
 });
 
@@ -538,8 +542,8 @@ test('no desassociado do dispositivo: os tratadores dos topicos do no sao removi
     const r = await call('POST', '/', BODY);
     assert.equal(r.status, 200, JSON.stringify(r.json));
     const device = manager.getDeviceByHandle(r.json.handle)!;
-    const prefix = 'aop/:serviceId/:appId/doc/m';
-    device.setNode({ id: 'm', type: 'media' as never, mimeType: 'light', device: r.json.handle });
+    const prefix = `${NODE_APP_DOC}/m`;
+    device.setNode({ id: 'm', type: 'media', mimeType: 'light', device: r.json.handle }, NODE_APP);
     const interfaces = [{ id: 'p', type: 'property' }, { id: 'q', type: 'property' }];
     deliver(`${prefix}/interfaces`, JSON.stringify(interfaces));
     assert.ok(topicHandlers.has(`${prefix}/p/attributionEvent/value`));
@@ -549,6 +553,39 @@ test('no desassociado do dispositivo: os tratadores dos topicos do no sao removi
     const left = [...topicHandlers.keys()].filter(t => t.startsWith(`${prefix}/`));
     assert.deepEqual(left, []);
     assert.equal((await call('DELETE', `/${r.json.handle}`)).status, 200);
+});
+
+test('nos do documento lidos de app:doc-nodes no inicio da aplicacao, ligados ao dispositivo que nomeiam; liberados no fim dela, nao no de outra', async () => {
+    const devPort = await freePort();
+    portRange(devPort);
+    const r = await call('POST', '/', BODY);
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    const handle = r.json.handle;
+    const nodes = [
+        { id: 'ctx.efeito', type: 'media', mimeType: 'light', device: handle },
+        { id: 'ctx.video', type: 'media', mimeType: 'video/mp4', device: handle },
+    ];
+    store.set(`app:doc-nodes:${NODE_APP.serviceContextId}`, { [NODE_APP.appId]: JSON.stringify(nodes) });
+    const STATE = 'aop/application-lifecycle-manager/application-state';
+    deliver(STATE, JSON.stringify({ ...NODE_APP, origin: 'http://app-n', state: 'started' }));
+    const prefix = `${NODE_APP_DOC}/ctx/efeito`;
+    await waitForCondition(() => topicHandlers.has(`${prefix}/preparationEvent/actionNotification`));
+    assert.equal(topicHandlers.has(`${NODE_APP_DOC}/ctx/video/interfaces`), false, 'tipo nao suportado: no nao ligado');
+    assert.deepEqual(manager.getDeviceByHandle(handle)!.getNodeApplication(), NODE_APP);
+
+    const ws = await connects(r.json.url);
+    const received = new Promise<string>(resolve => ws.once('message', data => resolve(data.toString())));
+    deliver(`${prefix}/preparationEvent/actionNotification`, 'start');
+    assert.deepEqual(JSON.parse(await received), { nodeId: 'ctx.efeito', appId: NODE_APP.appId, type: 'light' });
+
+    deliver(STATE, JSON.stringify({ serviceContextId: 'urn:tv30:service:outro', appId: 'outra', origin: 'http://outra', state: 'ended' }));
+    assert.ok(topicHandlers.has(`${prefix}/preparationEvent/actionNotification`), 'fim de outra aplicacao nao libera o no');
+    deliver(STATE, JSON.stringify({ ...NODE_APP, origin: 'http://app-n', state: 'ended' }));
+    await waitForCondition(() => manager.getDeviceByHandle(handle)!.getNodeApplication() === undefined);
+    assert.equal([...topicHandlers.keys()].some(t => t.startsWith(`${prefix}/`)), false);
+    store.delete(`app:doc-nodes:${NODE_APP.serviceContextId}`);
+    ws.close();
+    await waitForCondition(() => manager.getDeviceByHandle(handle) === undefined);
 });
 
 async function waitForCondition(condition: () => boolean, timeoutMs = 2000): Promise<void> {

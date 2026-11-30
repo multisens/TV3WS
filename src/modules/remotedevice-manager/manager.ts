@@ -1,11 +1,11 @@
 import { WebSocketServer } from 'ws';
-import core from '../../core';
 import logger from '../../logger';
 import mqttClient, { TOPICS } from '../../mqtt-client';
 import * as redisFunctions from '../../redis-functions';
-import { onAssociatedEnded } from '../associated-app';
+import { Application, associatedIdOf, onAssociatedEnded, onAssociatedStarted } from '../associated-app';
 import { onClientBlocked } from '../client-revocation';
-import RemoteDevice, { AppNode } from './remote-device';
+import { readDocNodes } from '../doc-nodes';
+import RemoteDevice from './remote-device';
 
 // The registry lives in the memory of the process, with the WebSockets; each
 // registration is projected whole in remote-device:{handle}, through
@@ -17,24 +17,6 @@ const handlesByClass = new Map<string, string[]>();
 // Boot task (server.ts, on the first 'ready' of Redis).
 export async function clearStoredRegistry(): Promise<void> {
     await redisFunctions.clearRemoteDevices();
-}
-
-// Associates each node of the current application to the device it names,
-// if the device supports its type.
-export function associateAppNodes(): void {
-    const nodes: AppNode[] = core.app.nodes;
-    for (const node of nodes) {
-        const device = devices.get(node.device);
-        if (device?.support(node.mimeType)) {
-            device.setNode(node);
-        }
-    }
-}
-
-export function disassociateAppNodes(): void {
-    for (const device of devices.values()) {
-        device.removeNode();
-    }
 }
 
 // Storage first: if the write fails, the device does not enter the memory,
@@ -148,6 +130,34 @@ function deviceRecord(device: RemoteDevice): Record<string, string> {
     };
 }
 
+// The nodes of the document of the application that starts, read from
+// app:doc-nodes, each one associated to the device it names, if the device
+// supports its type; the nodes of a previous application are released.
+async function onApplicationStarted(application: Application): Promise<void> {
+    const nodes = await readDocNodes(application.serviceContextId, application.appId);
+    for (const device of devices.values()) {
+        if (device.getNodeApplication() !== undefined) {
+            device.removeNode();
+        }
+    }
+    for (const node of nodes) {
+        const device = devices.get(node.device);
+        if (device?.support(node.mimeType)) {
+            device.setNode(node, application);
+        }
+    }
+}
+
+// Releases the nodes of the application that ends.
+function onApplicationEnded(associatedId: string): void {
+    for (const device of devices.values()) {
+        const application = device.getNodeApplication();
+        if (application !== undefined && associatedIdOf(application) === associatedId) {
+            device.removeNode();
+        }
+    }
+}
+
 // Without an API to answer, a storage failure of the release goes to the
 // log.
 function releaseClientLogged(clientId: string): void {
@@ -156,5 +166,7 @@ function releaseClientLogged(clientId: string): void {
     });
 }
 
+onAssociatedStarted(onApplicationStarted);
+onAssociatedEnded(onApplicationEnded);
 onAssociatedEnded(releaseClientLogged);
 onClientBlocked(releaseClientLogged);

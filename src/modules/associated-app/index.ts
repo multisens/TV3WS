@@ -104,7 +104,9 @@ async function notify(call: () => void | Promise<void>): Promise<void> {
     }
 }
 
-function associatedIdOf(application: Application): string {
+// Identity of the application as an associated local client:
+// serviceContextId/appId.
+export function associatedIdOf(application: Application): string {
     return `${application.serviceContextId}/${application.appId}`;
 }
 
