@@ -11,9 +11,6 @@ export const TOPICS = {
     current_user: 'aop/currentUser',
     app_doc: 'aop/:serviceId/:appId/doc',
     devices: 'aop/devices',
-    tuned: 'tlm/tuned',
-    bald: 'tlm/sls/:serviceId/bald',
-    stsid: 'tlm/sls/:serviceId/stsid',
 };
 
 const CLIENT_ID = 'tv3ws-client';

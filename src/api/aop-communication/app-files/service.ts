@@ -1,9 +1,9 @@
 import path from 'path';
-import { filesOfContext } from '../../../modules/broadcast-signaling';
+import { readAppFiles } from '../../../modules/app-signaling';
 import { getApplicationFile } from '../../../modules/object-proxy';
 
 // The filesystem of a Broadcaster Application (ABNT NBR 25608, C.6.4.7): the
-// files of its Application Context ID in the S-TSID of the tuned service,
+// files of its Application Context ID in the S-TSID of the current service,
 // received or not, and the parts of each entry package already received
 // (ATSC A/331, A.3.3.4). Each file is read through the object proxy.
 
@@ -60,9 +60,9 @@ const MIMES = new Map<string, string>([
 // Media whose reading answers a Range request.
 const RANGE_PREFIXES = ['video/', 'audio/'];
 
-async function contextTree(appContextId: string): Promise<ContextTree> {
+async function contextTree(serviceContextId: string, appContextId: string): Promise<ContextTree> {
     const tree: ContextTree = new Map();
-    for (const file of filesOfContext(appContextId)) {
+    for (const file of await readAppFiles(serviceContextId, appContextId)) {
         tree.set(file.location, file.transferLength);
         if (file.contentType !== PACKAGE_TYPE) {
             continue;

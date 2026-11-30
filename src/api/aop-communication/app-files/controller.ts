@@ -1,20 +1,22 @@
 import { Request, Response } from 'express';
-import { appContextIdOf, currentServiceId } from '../../../modules/broadcast-signaling';
+import { readAppContextId } from '../../../modules/app-signaling';
+import { readCurrentServiceId } from '../../../modules/session';
 import { returnError } from '../../../util';
 import service from './service';
 
-// ABNT NBR 25608, C.6.4.7, Table C.17. Without a tuned service, 300. An
-// appId outside the BALD of the tuned service, a path outside the
+// ABNT NBR 25608, C.6.4.7, Table C.17. Without a current service, 300. An
+// appId outside the BALD of the current service, a path outside the
 // filesystem of the application, or a file not received, 305. path is
 // optional: omitted or empty, the listing of the base; a directory also
 // answers the listing.
 async function GETAppFile(req: Request, res: Response): Promise<void> {
-    if (currentServiceId() === undefined) {
+    const serviceContextId = await readCurrentServiceId();
+    if (serviceContextId === '') {
         returnError(res, 300);
         return;
     }
     const appId = String(req.params.appid);
-    const appContextId = appContextIdOf(appId);
+    const appContextId = await readAppContextId(serviceContextId, appId);
     if (appContextId === undefined) {
         returnError(res, 305, `appid ${appId}`);
         return;
@@ -25,7 +27,7 @@ async function GETAppFile(req: Request, res: Response): Promise<void> {
         return;
     }
 
-    const tree = await service.contextTree(appContextId);
+    const tree = await service.contextTree(serviceContextId, appContextId);
     const entry = service.resolvePath(tree, requested);
     if (entry === undefined) {
         returnError(res, 305, `path ${requested}`);

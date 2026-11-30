@@ -8,9 +8,6 @@ export const TOPICS = {
     current_service: 'aop/currentService',
     app_doc: 'aop/:serviceId/:appId/doc',
     devices: 'aop/devices',
-    tuned: 'tlm/tuned',
-    bald: 'tlm/sls/:serviceId/bald',
-    stsid: 'tlm/sls/:serviceId/stsid',
 };
 
 export function createFakeMqtt() {
