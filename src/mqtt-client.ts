@@ -5,9 +5,7 @@ import logger from './logger';
 // The MQTT client of tv3ws: handlers by exact topic, the subscription made
 // with the first handler and undone with the last.
 
-type TopicHandler = {
-    (m: string, t?: string): void | Promise<void>;
-};
+type TopicHandler = (m: string, t?: string) => void | Promise<void>;
 
 export const TOPICS = {
     current_user: 'aop/currentUser',
@@ -105,4 +103,9 @@ function onMessage(topic: string, message: Buffer): void {
 client.on('connect', () => logger.info('Connected to MQTT broker'));
 client.on('message', onMessage);
 
-export default { addTopicHandler, removeTopicHandler, publish, parseTopic };
+export default {
+    addTopicHandler,
+    removeTopicHandler,
+    publish,
+    parseTopic,
+};

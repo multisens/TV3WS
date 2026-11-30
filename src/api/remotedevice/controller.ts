@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
-import service from './service';
 import { returnError } from '../../util';
+import service from './service';
 import { Device } from './types';
 import { RegisterBody } from './schema';
 
@@ -37,9 +37,7 @@ function sendDevices(res: Response, devices: Device[]): void {
         res.status(200).json({});
         return;
     }
-    res.status(200).json({
-        devices: devices,
-    });
+    res.status(200).json({ devices });
 }
 
 // Responds the devices of the class, each one with the URL of its local
@@ -50,4 +48,9 @@ async function GETRemoteDevices(req: Request, res: Response): Promise<void> {
     sendDevices(res, devices);
 }
 
-export default { POSTRemoteDevice, POSTRemoteDeviceUpdate, DELETERemoteDevice, GETRemoteDevices };
+export default {
+    POSTRemoteDevice,
+    POSTRemoteDeviceUpdate,
+    DELETERemoteDevice,
+    GETRemoteDevices,
+};

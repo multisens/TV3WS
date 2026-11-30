@@ -46,7 +46,7 @@ export type NodeInterface = {
 const SRC_PROPERTY = 'src';
 
 export default class RemoteDevice {
-    // Client that made the registration (C.4.4)
+    // Client that made the registration (ABNT NBR 25608, C.4.4)
     public readonly registeredBy: string;
 
     protected handle: string;
@@ -351,7 +351,9 @@ export default class RemoteDevice {
         }
     }
 
-    // [:ifaceId/](presentation|preparation|selection|attribution)Event/[:key/]actionNotification
+    // The topic of an action, below the prefix of the node:
+    // [:ifaceId/](presentation|preparation|selection|attribution)Event/
+    // [:key/]actionNotification
     protected parseTopic(m: string, t: string): Record<string, string> {
         const parts = t.split('/');
         if (parts.length < 2 || !t.includes('/actionNotification')) {
@@ -402,8 +404,8 @@ export default class RemoteDevice {
 
     protected parseAction(parts: string[], m: string, result: Record<string, string>): void {
         const part = parts.shift() ?? '';
-        if (!part.match('actionNotification')) {
-            throw new Error(`Expecting actionNotification, got ${parts[0]} instead`);
+        if (part !== 'actionNotification') {
+            throw new Error(`Expecting actionNotification, got ${part} instead`);
         }
         if (!Object.values(Action).includes(m as Action)) {
             throw new Error(`Action ${m} does not match expected actions`);

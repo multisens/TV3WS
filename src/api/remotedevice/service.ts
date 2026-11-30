@@ -10,8 +10,8 @@ import {
     removeRemoteDevice,
     updateRemoteDevice,
 } from '../../modules/remotedevice-manager';
-import { ApiError } from '../../util';
 import logger from '../../logger';
+import { ApiError } from '../../util';
 import { Device } from './types';
 import { RegisterBody } from './schema';
 
@@ -28,9 +28,9 @@ const pendingLocalEntryPoints = new Map<string, Promise<string>>();
 // of the port that is listening.
 async function createWebSocket(body: RegisterBody, registeredBy: string): Promise<Response> {
     const wsServer = await openRemoteDeviceEntryPoint();
-    const uuid = uuidv4();
+    const handle = uuidv4();
 
-    const device = await addRemoteDevice(body.deviceClass, body.supportedTypes, uuid, wsServer, registeredBy);
+    const device = await addRemoteDevice(body.deviceClass, body.supportedTypes, handle, wsServer, registeredBy);
     logger.info(`Remote device ${device.getHandle()} registered.`);
 
     return {
@@ -91,4 +91,9 @@ async function getRemoteDevicesWithUrl(classId: string): Promise<Device[]> {
     })));
 }
 
-export default { createWebSocket, updateWebSocket, deleteWebSocket, getRemoteDevicesWithUrl };
+export default {
+    createWebSocket,
+    updateWebSocket,
+    deleteWebSocket,
+    getRemoteDevicesWithUrl,
+};

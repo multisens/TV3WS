@@ -63,9 +63,10 @@ export async function addRemoteDevice(deviceClass: string, supportedTypes: strin
     return device;
 }
 
-// C.6.15.2: replaces the class and the supported types of the registry of
-// the handle and moves it between the class indexes. The memory changes
-// before the mirror; false if there is no registry with the handle.
+// ABNT NBR 25608, C.6.15.2: replaces the class and the supported types of
+// the registry of the handle and moves it between the class indexes. The
+// memory changes before the mirror; false if there is no registry with the
+// handle.
 export async function updateRemoteDevice(handle: string, deviceClass: string, supportedTypes: string[]): Promise<boolean> {
     const device = devices.get(handle);
     if (!device) {
