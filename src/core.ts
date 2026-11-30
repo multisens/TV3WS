@@ -63,13 +63,15 @@ export function showYesNoPopUpAsync(message: string, timeout: number = DEFAULT_Y
     });
 }
 
+// The code is the pairing key: it does not go to the log.
 export function showQRCodePopUp(code: string, timeout: number): void {
-    logger.info(`Calling QRCode popup with code:\n${code}\nTimeout in ${timeout}ms`);
+    logger.info(`Calling QRCode popup; timeout in ${timeout}ms`);
     client.publish(POPUP_TOPICS.qrCode, JSON.stringify({ value: code, timeout }));
 }
 
+// The PIN confirms the pairing key: it does not go to the log.
 export function showPINPopUp(pin: string, timeout: number): void {
-    logger.info(`Calling PIN popup with pin:\n${pin}\nTimeout in ${timeout}ms`);
+    logger.info(`Calling PIN popup; timeout in ${timeout}ms`);
     client.publish(POPUP_TOPICS.pin, JSON.stringify({ value: pin, timeout }));
 }
 
