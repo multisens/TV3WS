@@ -204,7 +204,8 @@ export default class RemoteDevice {
     }
 
     // With a local client, passes the message on to it; otherwise, handles a
-    // transition or a capabilities message.
+    // transition or a capabilities message. A message that cannot be handled
+    // is logged and discarded.
     protected onWebSocketMessage(message: RawData): void {
         const msg = message.toString();
         logger.debug(`Device ${this.handle} sent message ${msg}`);
@@ -214,6 +215,14 @@ export default class RemoteDevice {
             return;
         }
 
+        try {
+            this.handleDeviceMessage(msg);
+        } catch (err) {
+            logger.error(`[remote-device] message of ${this.handle} discarded: ${(err as Error).message}`);
+        }
+    }
+
+    protected handleDeviceMessage(msg: string): void {
         if (msg.includes('transition')) {
             const data: TransitionMetadata = JSON.parse(msg);
             this.publishTransitionMetadata(data);
@@ -394,8 +403,16 @@ export default class RemoteDevice {
     }
 
     // Keeps the interface ids of the node and subscribes the value of each
-    // property.
+    // property; interfaces that cannot be read are logged and discarded.
     protected setNodeInterfaces(interfaces: string): void {
+        try {
+            this.subscribeNodeInterfaces(interfaces);
+        } catch (err) {
+            logger.error(`[remote-device] interfaces of the node of ${this.handle} discarded: ${(err as Error).message}`);
+        }
+    }
+
+    protected subscribeNodeInterfaces(interfaces: string): void {
         const ifaces: NodeInterface[] = JSON.parse(interfaces);
         mqttClient.removeTopicHandler(`${this.topicPrefix}/interfaces`, this.setNodeInterfaces.bind(this));
 

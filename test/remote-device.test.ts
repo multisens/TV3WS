@@ -491,6 +491,37 @@ test('2.0 (C.4.4): registro do associado tem a identidade da aplicacao em execuc
     expectError(await call('POST', '/', BODY, { 'X-TV30-Client-Class': 'associated' }), 107);
 });
 
+test('mensagem do dispositivo que nao e JSON ou nao tem a forma esperada e descartada, sem derrubar o processo; a seguinte e tratada', async () => {
+    const devPort = await freePort();
+    portRange(devPort);
+    const r = await call('POST', '/', BODY);
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    const handle = r.json.handle;
+    const ws = await connects(r.json.url);
+    ws.send('{"transition": ');
+    ws.send('{"capabilities": ');
+    ws.send('{"capabilities": null}');
+    const capabilities = { type: 'LightType', capabilities: [{ name: 'state', value: 'playing' }] };
+    ws.send(JSON.stringify(capabilities));
+    const device = manager.getDeviceByHandle(handle)!;
+    const playing = () => device.getCapabilities().some(c => c.effectType === 'LightType' && c.state === 'playing');
+    await waitForCondition(playing);
+    ws.close();
+    await waitForCondition(() => manager.getDeviceByHandle(handle) === undefined);
+});
+
+test('interfaces do no que nao sao JSON ou nao sao lista: descartadas, sem derrubar o processo', async () => {
+    const devPort = await freePort();
+    portRange(devPort);
+    const r = await call('POST', '/', BODY);
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    const device = manager.getDeviceByHandle(r.json.handle)!;
+    device.setNode({ id: 'n', type: 'media' as never, mimeType: 'light', device: r.json.handle });
+    assert.doesNotThrow(() => deliver('aop/:serviceId/:appId/doc/n/interfaces', '[{"id": '));
+    assert.doesNotThrow(() => deliver('aop/:serviceId/:appId/doc/n/interfaces', '{}'));
+    assert.equal((await call('DELETE', `/${r.json.handle}`)).status, 200);
+});
+
 async function waitForCondition(condition: () => boolean, timeoutMs = 2000): Promise<void> {
     const start = Date.now();
     while (!condition()) {
