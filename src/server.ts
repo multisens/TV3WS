@@ -62,7 +62,7 @@ function startHttps(hosts: string[]): void {
     }
 }
 
-whenRedisReady('cleanup of the remote-devices mirror', clearStoredRegistry);
+whenRedisReady('cleanup of the 2.0 remote-devices projection', clearStoredRegistry);
 whenRedisReady('clients:authorized from client:*', backfillClients);
 whenRedisReady('cleanup of the v100.0 remote-devices projection', startProjection);
 connectRedis();

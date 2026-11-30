@@ -192,6 +192,12 @@ export function createFakeRedis(): FakeRedis {
             }
             return ops.sadd('clients:authorized', id);
         },
+        tv30_remote_device_write: ([handle, ...a]) => {
+            store.set(`remote-device:${handle}`, pairsOf(a));
+            return 1;
+        },
+        tv30_remote_device_remove: ([handle]) => ops.del(`remote-device:${handle}`),
+        tv30_remote_devices_clear: () => ops.del(...ops.keys('remote-device:*')),
         tv30_v100_remote_device_write: ([handle, ...a]) => {
             store.set(`v100.0:remote-device:${handle}`, pairsOf(a));
             return 1;

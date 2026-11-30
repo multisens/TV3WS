@@ -1,9 +1,10 @@
 import redis from './redis-client';
 
 // The only write point of tv3ws to session:current-user, client:*, clients:*,
-// user:{id}:broadcaster-attrs:{scid} and v100.0:remote-device:{handle}: FCALL
-// of the tv30 functions, which check the schema and write atomically; data
-// outside the schema gives a TV30SCHEMA error and nothing is written.
+// user:{id}:broadcaster-attrs:{scid}, remote-device:{handle} and
+// v100.0:remote-device:{handle}: FCALL of the tv30 functions, which check the
+// schema and write atomically; data outside the schema gives a TV30SCHEMA
+// error and nothing is written.
 // numkeys 0: keys in the arguments.
 
 function fcall(name: string, args: string[]): Promise<unknown> {
@@ -44,6 +45,22 @@ export function clientBlock(id: string): Promise<unknown> {
 // Returns 1 if added, 0 otherwise.
 export async function clientAddAuthorized(id: string): Promise<number> {
     return Number(await fcall('tv30_client_add_authorized', [id]));
+}
+
+// remote-device:{handle}: rewrites the whole projection of the registry of
+// version 2.0.
+export function writeRemoteDevice(handle: string, fields: Record<string, string>): Promise<unknown> {
+    return fcall('tv30_remote_device_write', [handle, ...fieldPairs(fields)]);
+}
+
+// Removes the projection of the registry of version 2.0.
+export function removeRemoteDevice(handle: string): Promise<unknown> {
+    return fcall('tv30_remote_device_remove', [handle]);
+}
+
+// Removes the projection of every registry of version 2.0.
+export function clearRemoteDevices(): Promise<unknown> {
+    return fcall('tv30_remote_devices_clear', []);
 }
 
 // v100.0:remote-device:{handle}: rewrites the whole projection of the

@@ -1,6 +1,6 @@
-// Static test: in src/, only redis-functions.ts writes to the Redis families;
-// the exception is the remote-device* mirror. The rules come from
-// infra/redis/test/writes.js: needs TV30 with the submodules.
+// Static test: in src/, only redis-functions.ts writes to the Redis families.
+// The rules come from infra/redis/test/writes.js: needs TV30 with the
+// submodules.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';

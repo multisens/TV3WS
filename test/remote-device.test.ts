@@ -177,7 +177,7 @@ test('Redis fora do ar no registro: 404 {error:200}, sem porta aberta, sem regis
     }
     assert.equal(await listening(wsPort), false, 'porta do WebSocket nao deve ficar aberta');
     assert.equal(manager.getDevicesByClass('teste').length, 0);
-    assert.equal(store.has('remote-devices:index'), false);
+    assert.equal([...store.keys()].some(k => k.startsWith('remote-device:')), false);
     assert.equal(published.length, before);
 });
 
@@ -188,8 +188,12 @@ test('registro com Redis normal; remocao que falha mantem o dispositivo; depois 
     const handle: string = r.json.handle;
     assert.equal(r.json.url, `ws://localhost:${wsPort}`);
     assert.equal(await listening(wsPort), true);
-    assert.ok((store.get('remote-devices:index') as Set<string>).has(handle));
-    assert.equal((store.get(`remote-device:${handle}`) as Record<string, string>).deviceClass, 'teste');
+    assert.deepEqual(store.get(`remote-device:${handle}`), {
+        deviceClass: 'teste',
+        registeredBy: 'dispositivo-1',
+        supportedTypes: '["light"]',
+        url: `ws://localhost:${wsPort}`,
+    });
 
     fake.setDown(true);
     try {
@@ -198,7 +202,7 @@ test('registro com Redis normal; remocao que falha mantem o dispositivo; depois 
         fake.setDown(false);
     }
     assert.ok(manager.getDeviceByHandle(handle), 'dispositivo continua registrado');
-    assert.ok((store.get('remote-devices:index') as Set<string>).has(handle));
+    assert.ok(store.has(`remote-device:${handle}`));
     assert.equal(await listening(wsPort), true, 'remocao que falhou nao fecha a porta');
 
     const d = await call('DELETE', `/${handle}`);
@@ -443,14 +447,13 @@ test('C.6.15.2 (2.0): atualizacao troca classe e tipos e move o registro de clas
     assert.deepEqual(manager.getDevicesByClass('teste').map(d => d.getHandle()), []);
     assert.deepEqual(manager.getDevicesByClass('outra').map(d => d.getHandle()), [handle]);
     assert.equal((store.get(`remote-device:${handle}`) as Record<string, string>).deviceClass, 'outra');
-    assert.ok((store.get('remote-devices:class:outra') as Set<string>).has(handle));
     assert.equal(await listening(devPort), true, 'a porta do dispositivo continua');
 
     expectError(await call('POST', '/nao-existe', BODY), 305);
     assert.equal((await call('DELETE', `/${handle}`)).status, 200);
 });
 
-test('C.6.15.2 (2.0): sem identidade do cliente, 107; com ela, guardada em registeredBy no dispositivo e no espelho', async () => {
+test('C.6.15.2 (2.0): sem identidade do cliente, 107; com ela, guardada em registeredBy no dispositivo e na projecao', async () => {
     expectError(await call('POST', '/', BODY, {}), 107);
     const devPort = await freePort();
     portRange(devPort);
