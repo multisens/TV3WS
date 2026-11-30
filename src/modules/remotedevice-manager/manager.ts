@@ -4,11 +4,9 @@ import logger from '../../logger';
 import mqttClient, { TOPICS } from '../../mqtt-client';
 import redis from '../../redis-client';
 import { execOrThrow } from '../../util/redis-result';
-import { ReqBody } from '../../api/remotedevice/service';
 import { onAssociatedEnded } from '../associated-app';
 import { onClientBlocked } from '../client-revocation';
 import RemoteDevice, { AppNode } from './remote-device';
-import { CapabilitiesMetadata } from './types';
 
 // The registry metadata is mirrored in Redis (remote-devices:index,
 // remote-device:{handle}, remote-devices:class:{class}). The WebSockets exist
@@ -49,8 +47,8 @@ export function disassociateAppNodes(): void {
 
 // Storage first: if the write fails, the device does not enter the memory,
 // the WebSocketServer is closed and the error goes up.
-export async function addRemoteDevice(body: ReqBody, handle: string, wss: WebSocketServer, registeredBy: string): Promise<RemoteDevice> {
-    const device = new RemoteDevice(body, handle, wss, registeredBy);
+export async function addRemoteDevice(deviceClass: string, supportedTypes: string[], handle: string, wss: WebSocketServer, registeredBy: string): Promise<RemoteDevice> {
+    const device = new RemoteDevice(deviceClass, supportedTypes, handle, wss, registeredBy);
     try {
         await storeDevice(device);
     } catch (err) {
@@ -59,7 +57,6 @@ export async function addRemoteDevice(body: ReqBody, handle: string, wss: WebSoc
     }
     devices.set(handle, device);
 
-    const deviceClass = device.getClass();
     const handles = [...(handlesByClass.get(deviceClass) ?? []), handle];
     handlesByClass.set(deviceClass, handles);
     publishClass(deviceClass);
@@ -69,13 +66,13 @@ export async function addRemoteDevice(body: ReqBody, handle: string, wss: WebSoc
 // C.6.15.2: replaces the class and the supported types of the registry of
 // the handle and moves it between the class indexes. The memory changes
 // before the mirror; false if there is no registry with the handle.
-export async function updateRemoteDevice(handle: string, body: ReqBody): Promise<boolean> {
+export async function updateRemoteDevice(handle: string, deviceClass: string, supportedTypes: string[]): Promise<boolean> {
     const device = devices.get(handle);
     if (!device) {
         return false;
     }
     const previousClass = device.getClass();
-    device.update(body);
+    device.update(deviceClass, supportedTypes);
     const currentClass = device.getClass();
     if (currentClass !== previousClass) {
         handlesByClass.set(previousClass, (handlesByClass.get(previousClass) ?? []).filter(h => h !== handle));
@@ -112,7 +109,7 @@ export async function removeRemoteDevice(handle: string): Promise<boolean> {
 }
 
 // C.4.4: removes the registrations made by the client.
-export async function releaseClient(clientId: string): Promise<void> {
+async function releaseClient(clientId: string): Promise<void> {
     const handles = [...devices.values()]
         .filter(device => device.registeredBy === clientId)
         .map(device => device.getHandle());
@@ -135,24 +132,6 @@ export function getDevicesByClass(classId: string): RemoteDevice[] {
 
 export function getDeviceByHandle(handle: string): RemoteDevice | undefined {
     return devices.get(handle);
-}
-
-// Capabilities of the device of the handle in the format of the
-// capabilities message; throws if there is no such device.
-export function requestDeviceCapabilities(handle: string): CapabilitiesMetadata[] {
-    const device = devices.get(handle);
-    if (!device) {
-        throw new Error(`Device with handle ${handle} not found`);
-    }
-    const result = device.getCapabilities().map((capability) => ({
-        type: capability.effectType,
-        capabilities: [
-            { name: 'state', value: capability.state },
-            { name: 'location', value: capability.location },
-            { name: 'preparationTime', value: capability.preparationTime },
-        ],
-    }));
-    return result as CapabilitiesMetadata[];
 }
 
 async function storeDevice(device: RemoteDevice): Promise<void> {

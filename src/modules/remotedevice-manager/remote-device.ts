@@ -2,7 +2,6 @@ import { RawData, WebSocket, WebSocketServer } from 'ws';
 import core from '../../core';
 import logger from '../../logger';
 import mqttClient, { TOPICS } from '../../mqtt-client';
-import { ReqBody } from '../../api/remotedevice/service';
 import {
     Action,
     CapabilitiesMetadata,
@@ -67,10 +66,10 @@ export default class RemoteDevice {
     protected interfaceIds?: string[];
     protected properties: Map<string, string>;
 
-    constructor(body: ReqBody, handle: string, wss: WebSocketServer, registeredBy: string) {
+    constructor(deviceClass: string, supportedTypes: string[], handle: string, wss: WebSocketServer, registeredBy: string) {
         this.registeredBy = registeredBy;
-        this.deviceClass = body.deviceClass;
-        this.supportedTypes = body.supportedTypes;
+        this.deviceClass = deviceClass;
+        this.supportedTypes = supportedTypes;
         this.handle = handle;
         this.wss = wss;
         this.capabilities = capabilitiesOf(this.supportedTypes);
@@ -84,9 +83,9 @@ export default class RemoteDevice {
 
     // C.6.15.2: replaces the class and the supported types; the handle and the
     // connections are kept.
-    public update(body: ReqBody): void {
-        this.deviceClass = body.deviceClass;
-        this.supportedTypes = body.supportedTypes;
+    public update(deviceClass: string, supportedTypes: string[]): void {
+        this.deviceClass = deviceClass;
+        this.supportedTypes = supportedTypes;
         this.capabilities = capabilitiesOf(this.supportedTypes);
     }
 

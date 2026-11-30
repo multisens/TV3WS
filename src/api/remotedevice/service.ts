@@ -15,8 +15,6 @@ import logger from '../../logger';
 import { Device } from './types';
 import { RegisterBody } from './schema';
 
-export type ReqBody = RegisterBody;
-
 export type Response = {
     handle: string;
     url: string;
@@ -28,11 +26,11 @@ const pendingLocalEntryPoints = new Map<string, Promise<string>>();
 
 // Opens the entry point of the device and then registers it, with the URL
 // of the port that is listening.
-async function createWebSocket(body: ReqBody, registeredBy: string): Promise<Response> {
+async function createWebSocket(body: RegisterBody, registeredBy: string): Promise<Response> {
     const wsServer = await openRemoteDeviceEntryPoint();
     const uuid = uuidv4();
 
-    const device = await addRemoteDevice(body, uuid, wsServer, registeredBy);
+    const device = await addRemoteDevice(body.deviceClass, body.supportedTypes, uuid, wsServer, registeredBy);
     logger.info(`Remote device ${device.getHandle()} registered.`);
 
     return {
@@ -43,8 +41,8 @@ async function createWebSocket(body: ReqBody, registeredBy: string): Promise<Res
 
 // ABNT NBR 25608, C.6.15.2: replaces the class and the supported types of
 // the registry of the handle; false if there is none.
-function updateWebSocket(handle: string, body: ReqBody): Promise<boolean> {
-    return updateRemoteDevice(handle, body);
+function updateWebSocket(handle: string, body: RegisterBody): Promise<boolean> {
+    return updateRemoteDevice(handle, body.deviceClass, body.supportedTypes);
 }
 
 function deleteWebSocket(handle: string): Promise<boolean> {
@@ -84,12 +82,8 @@ async function openLocalEntryPointFor(device: RemoteDevice): Promise<string> {
 
 // C.6.15.5: the devices of the class, each one with the URL of its local
 // entry point.
-async function getRemoteDevicesWithUrl(classId: string): Promise<Device[] | undefined> {
+async function getRemoteDevicesWithUrl(classId: string): Promise<Device[]> {
     const devices = getDevicesByClass(classId);
-    if (!devices) {
-        return undefined;
-    }
-
     return Promise.all(devices.map(async (device) => ({
         handle: device.getHandle(),
         supportedTypes: device.getSupportedTypes(),

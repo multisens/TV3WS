@@ -32,8 +32,8 @@ async function DELETERemoteDevice(req: Request, res: Response): Promise<void> {
 }
 
 // Responds the list of devices, or an empty object when there is none.
-function sendDevices(res: Response, devices: Device[] | undefined): void {
-    if (!devices || devices.length === 0) {
+function sendDevices(res: Response, devices: Device[]): void {
+    if (devices.length === 0) {
         res.status(200).json({});
         return;
     }
