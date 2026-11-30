@@ -36,19 +36,26 @@ function stub(rel: string, exports: object): void {
 const fakeCore = { app: { sid: '', id: '', nodes: [] }, server: { url: 'localhost' } };
 stub('redis-client', { default: fake.redis });
 stub('core', { default: fakeCore });
-const topicHandlers = new Map<string, ((m: string) => void)[]>();
+const topicHandlers = new Map<string, ((m: string, t?: string) => void)[]>();
 // Delivers a message to the handlers of the topic, as the arrival from the
 // broker.
-const deliver = (topic: string, message: string) => (topicHandlers.get(topic) ?? []).forEach(h => h(message));
+const deliver = (topic: string, message: string) => (topicHandlers.get(topic) ?? []).forEach(h => h(message, topic));
 stub('mqtt-client', {
     default: {
         publish(t: string, m: string): void {
             published.push([t, m]);
         },
-        addTopicHandler(t: string, f: (m: string) => void): void {
+        addTopicHandler(t: string, f: (m: string, t?: string) => void): void {
             topicHandlers.set(t, [...(topicHandlers.get(t) ?? []), f]);
         },
-        removeTopicHandler() { /* nothing */ },
+        removeTopicHandler(t: string, f: (m: string, t?: string) => void): void {
+            const remaining = (topicHandlers.get(t) ?? []).filter(h => h !== f);
+            if (remaining.length > 0) {
+                topicHandlers.set(t, remaining);
+            } else {
+                topicHandlers.delete(t);
+            }
+        },
         parseTopic(t: string): string {
             return t;
         },
@@ -519,6 +526,25 @@ test('interfaces do no que nao sao JSON ou nao sao lista: descartadas, sem derru
     device.setNode({ id: 'n', type: 'media' as never, mimeType: 'light', device: r.json.handle });
     assert.doesNotThrow(() => deliver('aop/:serviceId/:appId/doc/n/interfaces', '[{"id": '));
     assert.doesNotThrow(() => deliver('aop/:serviceId/:appId/doc/n/interfaces', '{}'));
+    assert.equal((await call('DELETE', `/${r.json.handle}`)).status, 200);
+});
+
+test('no desassociado do dispositivo: os tratadores dos topicos do no sao removidos, tambem o de propriedade cujo valor nao chegou', async () => {
+    const devPort = await freePort();
+    portRange(devPort);
+    const r = await call('POST', '/', BODY);
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    const device = manager.getDeviceByHandle(r.json.handle)!;
+    const prefix = 'aop/:serviceId/:appId/doc/m';
+    device.setNode({ id: 'm', type: 'media' as never, mimeType: 'light', device: r.json.handle });
+    const interfaces = [{ id: 'p', type: 'property' }, { id: 'q', type: 'property' }];
+    deliver(`${prefix}/interfaces`, JSON.stringify(interfaces));
+    assert.ok(topicHandlers.has(`${prefix}/p/attributionEvent/value`));
+    deliver(`${prefix}/p/attributionEvent/value`, '1');
+    assert.equal(topicHandlers.has(`${prefix}/p/attributionEvent/value`), false, 'valor recebido: tratador removido');
+    device.removeNode();
+    const left = [...topicHandlers.keys()].filter(t => t.startsWith(`${prefix}/`));
+    assert.deepEqual(left, []);
     assert.equal((await call('DELETE', `/${r.json.handle}`)).status, 200);
 });
 

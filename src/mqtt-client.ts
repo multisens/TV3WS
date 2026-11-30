@@ -47,15 +47,14 @@ function addTopicHandler(t: string, f: TopicHandler): void {
     logger.debug(`Subscribed handler to topic ${t}`);
 }
 
-// The handler is found by its source text, so that a new bind of the same
-// method removes the one added before.
+// Removes the handler added with the same function.
 function removeTopicHandler(t: string, f: TopicHandler): void {
     const handlers = topicHandlers.get(t);
     if (handlers === undefined) {
         logger.debug(`Topic ${t} not found in handlers`);
         return;
     }
-    const index = handlers.findIndex((handler) => handler.toString() === f.toString());
+    const index = handlers.indexOf(f);
     if (index === -1) {
         logger.debug(`Handler not found for topic ${t}`);
         return;

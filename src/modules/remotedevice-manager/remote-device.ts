@@ -66,6 +66,12 @@ export default class RemoteDevice {
     protected interfaceIds?: string[];
     protected properties: Map<string, string>;
 
+    // The handlers of the topics of the node, the same function in the
+    // addition and in the removal.
+    protected readonly mqttMessageHandler = this.onMqttMessage.bind(this);
+    protected readonly nodeInterfacesHandler = this.setNodeInterfaces.bind(this);
+    protected readonly propertyValueHandler = this.setPropertyValue.bind(this);
+
     constructor(deviceClass: string, supportedTypes: string[], handle: string, wss: WebSocketServer, registeredBy: string) {
         this.registeredBy = registeredBy;
         this.deviceClass = deviceClass;
@@ -140,20 +146,24 @@ export default class RemoteDevice {
         const ids = node.id.split('.');
         this.topicPrefix = `${docTopic}/${ids.join('/')}`;
 
-        mqttClient.addTopicHandler(`${this.topicPrefix}/interfaces`, this.setNodeInterfaces.bind(this));
-        mqttClient.addTopicHandler(`${this.topicPrefix}/preparationEvent/actionNotification`, this.onMqttMessage.bind(this));
-        mqttClient.addTopicHandler(`${this.topicPrefix}/presentationEvent/actionNotification`, this.onMqttMessage.bind(this));
+        mqttClient.addTopicHandler(`${this.topicPrefix}/interfaces`, this.nodeInterfacesHandler);
+        mqttClient.addTopicHandler(`${this.topicPrefix}/preparationEvent/actionNotification`, this.mqttMessageHandler);
+        mqttClient.addTopicHandler(`${this.topicPrefix}/presentationEvent/actionNotification`, this.mqttMessageHandler);
         this.subscribed = true;
     }
 
     public removeNode(): void {
         logger.info(`Disassociating node ${this.node?.id} from device ${this.handle}.`);
 
-        mqttClient.removeTopicHandler(`${this.topicPrefix}/interfaces`, this.setNodeInterfaces.bind(this));
-        mqttClient.removeTopicHandler(`${this.topicPrefix}/preparationEvent/actionNotification`, this.onMqttMessage.bind(this));
-        mqttClient.removeTopicHandler(`${this.topicPrefix}/presentationEvent/actionNotification`, this.onMqttMessage.bind(this));
+        mqttClient.removeTopicHandler(`${this.topicPrefix}/interfaces`, this.nodeInterfacesHandler);
+        mqttClient.removeTopicHandler(`${this.topicPrefix}/preparationEvent/actionNotification`, this.mqttMessageHandler);
+        mqttClient.removeTopicHandler(`${this.topicPrefix}/presentationEvent/actionNotification`, this.mqttMessageHandler);
+        for (const ifaceId of this.interfaceIds ?? []) {
+            mqttClient.removeTopicHandler(propertyValueTopic(this.topicPrefix, ifaceId), this.propertyValueHandler);
+        }
 
         this.subscribed = false;
+        this.interfaceIds = undefined;
         this.node = undefined;
         this.topicPrefix = '';
     }
@@ -413,14 +423,14 @@ export default class RemoteDevice {
 
     protected subscribeNodeInterfaces(interfaces: string): void {
         const ifaces: NodeInterface[] = JSON.parse(interfaces);
-        mqttClient.removeTopicHandler(`${this.topicPrefix}/interfaces`, this.setNodeInterfaces.bind(this));
+        mqttClient.removeTopicHandler(`${this.topicPrefix}/interfaces`, this.nodeInterfacesHandler);
 
         this.interfaceIds = [];
         this.properties.clear();
         for (const iface of ifaces) {
             this.interfaceIds.push(iface.id);
             if (iface.type === InterfaceType.property) {
-                mqttClient.addTopicHandler(`${this.topicPrefix}/${iface.id}/attributionEvent/value`, this.setPropertyValue.bind(this));
+                mqttClient.addTopicHandler(propertyValueTopic(this.topicPrefix, iface.id), this.propertyValueHandler);
             }
         }
     }
@@ -431,7 +441,7 @@ export default class RemoteDevice {
         }
         const ifaceId = t.replace(`${this.topicPrefix}/`, '').replace('/attributionEvent/value', '');
         this.properties.set(ifaceId, m);
-        mqttClient.removeTopicHandler(t, this.setPropertyValue.bind(this));
+        mqttClient.removeTopicHandler(t, this.propertyValueHandler);
     }
 
     // Properties of the node, without the source.
@@ -464,6 +474,11 @@ export default class RemoteDevice {
     protected sendLocalClientMessage(msg: string): void {
         this.lws?.send(msg);
     }
+}
+
+// Topic of the value of a property of the node.
+function propertyValueTopic(topicPrefix: string | undefined, ifaceId: string): string {
+    return `${topicPrefix}/${ifaceId}/attributionEvent/value`;
 }
 
 // One stopped capability per supported type.
