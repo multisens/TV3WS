@@ -11,7 +11,6 @@ type TopicHandler = (m: string, t?: string) => void | Promise<void>;
 export const TOPICS = {
     current_user: 'aop/currentUser',
     app_doc: 'aop/:serviceId/:appId/doc',
-    devices: 'aop/devices',
 };
 
 const CLIENT_ID = 'tv3ws-client';

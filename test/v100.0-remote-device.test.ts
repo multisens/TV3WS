@@ -676,6 +676,43 @@ test('fim da aplicacao associada: registros que ela fez sao removidos', async ()
     await startApplication(APP_A);
 });
 
+test('classe sensory-effect: aviso ao gestor depois da projecao, repasse nos dois sentidos, e a partida avisa que nada sobrou', async () => {
+    const root = 'aop/remote-devices/sensory-effect';
+    const notices = () => mqtt.published.filter(([t]) => t === `${root}/registry`).map(([, m]) => JSON.parse(m));
+    mqtt.published.length = 0;
+    const reg = await registerIn('sensory-effect');
+    await waitFor(() => notices().length === 1);
+    assert.deepEqual(notices(), [{ event: 'registered', handle: reg.handle, apiVersion: '100.0', connected: false }]);
+    assert.ok(projected(reg.handle), 'o aviso vem depois da projecao');
+
+    const device = await open(reg.url);
+    await waitFor(() => notices().length === 2);
+    assert.deepEqual(notices()[1], { event: 'updated', handle: reg.handle, apiVersion: '100.0', connected: true });
+
+    const transition = JSON.stringify({ nodeId: 'n1', eventType: 'presentation', transition: 'starts' });
+    device.send(transition);
+    await waitFor(() => mqtt.published.some(([t]) => t === `${root}/${reg.handle}/from-device`));
+    assert.deepEqual(mqtt.published.filter(([t]) => t.endsWith('/from-device')), [[`${root}/${reg.handle}/from-device`, transition]]);
+
+    const command = JSON.stringify({ nodeId: 'n2', effectType: 'WindType', action: 'start', properties: [] });
+    await mqtt.deliver(`${root}/${reg.handle}/to-device`, command);
+    await waitFor(() => inbox(device).length === 1);
+    assert.deepEqual(inbox(device), [JSON.parse(command)]);
+
+    // Another class is not told to the manager nor relayed.
+    const other = await registerIn('c');
+    await waitFor(() => projected(other.handle) !== undefined);
+    assert.equal(notices().some((n) => n.handle === other.handle), false);
+
+    assert.equal((await call('DELETE', v100(`/${reg.handle}`))).status, 200);
+    await waitFor(() => notices().some((n) => n.event === 'cancelled'));
+    assert.deepEqual(notices()[notices().length - 1], { event: 'cancelled', handle: reg.handle, apiVersion: '100.0', connected: false });
+    assert.equal(mqtt.handlers.has(`${root}/${reg.handle}/to-device`), false);
+
+    await startProjection();
+    assert.deepEqual(notices()[notices().length - 1], { event: 'cleared', apiVersion: '100.0' });
+});
+
 function stub(rel: string, exports: object): void {
     const file = require.resolve(path.join(__dirname, '..', 'src', rel));
     const m = new Module(file);

@@ -98,6 +98,15 @@ export default class Registry {
         this.ws?.send(data, { binary: isBinary });
     }
 
+    // Sends a text message to the device; false if it is not connected
+    public sendText(message: string): boolean {
+        if (!this.ws) {
+            return false;
+        }
+        this.ws.send(message);
+        return true;
+    }
+
     public isDeviceConnection(ws: WebSocket): boolean {
         return this.ws === ws;
     }

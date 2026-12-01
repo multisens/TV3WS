@@ -1,6 +1,9 @@
 import logger from '../../../logger';
 import { clearRemoteDevicesV100, removeRemoteDeviceV100, writeRemoteDeviceV100 } from '../../../redis-functions';
+import { registrationChanged, registrationsCleared } from '../../../modules/sensory-effect-relay';
 import Registry from './registry';
+
+export const API_VERSION = '100.0';
 
 // Pending writes of each handle; a write starts after the previous one of
 // the same handle
@@ -13,21 +16,23 @@ const cleared = new Promise<void>((resolve) => {
     resolveCleared = resolve;
 });
 
-// Boot: removes the projection left by a previous run and lets the writes
-// start
+// Boot: removes the projection left by a previous run, tells the sensory
+// effect relay that no registration is left and lets the writes start
 export async function startProjection(): Promise<void> {
     await clearRemoteDevicesV100();
+    registrationsCleared(API_VERSION);
     resolveCleared();
 }
 
 // Enqueues the projection of the registry of the handle as it is when the
 // write runs: current() gives the registry, or undefined once it is
-// removed. A failure is logged; the next write of the handle rewrites the
+// removed; after the write, the registry is told to the sensory effect
+// relay. A failure is logged; the next write of the handle rewrites the
 // whole record
 export function projectRegistry(handle: string, current: () => Registry | undefined): void {
     const previous = queueByHandle.get(handle) ?? cleared;
     const next = previous
-        .then(() => writeProjection(handle, current()))
+        .then(() => writeAndAnnounce(handle, current()))
         .catch((err: Error) => {
             logger.error(`[v100.0 remote-device] projection of ${handle} not written: ${err.message}`);
         });
@@ -36,6 +41,15 @@ export function projectRegistry(handle: string, current: () => Registry | undefi
         if (queueByHandle.get(handle) === next) {
             queueByHandle.delete(handle);
         }
+    });
+}
+
+async function writeAndAnnounce(handle: string, registry: Registry | undefined): Promise<void> {
+    await writeProjection(handle, registry);
+    registrationChanged(API_VERSION, handle, registry && {
+        deviceClass: registry.getDeviceClass(),
+        connected: registry.isConnected(),
+        send: (message: string) => registry.sendText(message),
     });
 }
 

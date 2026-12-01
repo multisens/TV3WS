@@ -1,15 +1,18 @@
 import { WebSocketServer } from 'ws';
 import logger from '../../logger';
-import mqttClient, { TOPICS } from '../../mqtt-client';
 import * as redisFunctions from '../../redis-functions';
 import { Application, associatedIdOf, onAssociatedEnded, onAssociatedStarted } from '../associated-app';
 import { onClientBlocked } from '../client-revocation';
 import { readDocNodes } from '../doc-nodes';
+import { registrationChanged, registrationsCleared, relayFromDevice } from '../sensory-effect-relay';
 import RemoteDevice from './remote-device';
 
 // The registry lives in the memory of the process, with the WebSockets; each
 // registration is projected whole in remote-device:{handle}, through
-// redis-functions, and the projection is cleared on boot.
+// redis-functions, and the projection is cleared on boot. After each stored
+// change, the registration is told to the sensory effect relay.
+
+const API_VERSION = '2.0';
 
 const devices = new Map<string, RemoteDevice>();
 const handlesByClass = new Map<string, string[]>();
@@ -17,6 +20,7 @@ const handlesByClass = new Map<string, string[]>();
 // Boot task (server.ts, on the first 'ready' of Redis).
 export async function clearStoredRegistry(): Promise<void> {
     await redisFunctions.clearRemoteDevices();
+    registrationsCleared(API_VERSION);
 }
 
 // Storage first: if the write fails, the device does not enter the memory,
@@ -33,7 +37,7 @@ export async function addRemoteDevice(deviceClass: string, supportedTypes: strin
 
     const handles = [...(handlesByClass.get(deviceClass) ?? []), handle];
     handlesByClass.set(deviceClass, handles);
-    publishClass(deviceClass);
+    announceDevice(device);
     return device;
 }
 
@@ -52,10 +56,9 @@ export async function updateRemoteDevice(handle: string, deviceClass: string, su
     if (currentClass !== previousClass) {
         handlesByClass.set(previousClass, (handlesByClass.get(previousClass) ?? []).filter(h => h !== handle));
         handlesByClass.set(currentClass, [...(handlesByClass.get(currentClass) ?? []), handle]);
-        publishClass(previousClass);
-        publishClass(currentClass);
     }
     await storeDevice(device);
+    announceDevice(device);
     return true;
 }
 
@@ -79,7 +82,7 @@ export async function removeRemoteDevice(handle: string): Promise<boolean> {
     handlesByClass.set(deviceClass, (handlesByClass.get(deviceClass) ?? []).filter(h => h !== handle));
     device.terminate();
     logger.info(`Remote device ${handle} unregistered.`);
-    publishClass(deviceClass);
+    registrationChanged(API_VERSION, handle, undefined);
     return true;
 }
 
@@ -114,11 +117,20 @@ async function storeDevice(device: RemoteDevice): Promise<void> {
     await redisFunctions.writeRemoteDevice(device.getHandle(), deviceRecord(device));
 }
 
-// Retained list of the handles of the class; empty when there is none.
-function publishClass(deviceClass: string): void {
-    const handles = handlesByClass.get(deviceClass) ?? [];
-    const payload = handles.length > 0 ? JSON.stringify(handles) : '';
-    mqttClient.publish(`${TOPICS.devices}/${deviceClass}`, payload, true);
+// Tells the registration, as stored, to the sensory effect relay; also
+// called by the device when its WebSocket connects.
+export function announceDevice(device: RemoteDevice): void {
+    registrationChanged(API_VERSION, device.getHandle(), {
+        deviceClass: device.getClass(),
+        connected: device.isConnected(),
+        send: (message: string) => device.sendText(message),
+    });
+}
+
+// Relays a message of the WebSocket of the device, if it is of the
+// sensory-effect class.
+export function relayDeviceMessage(handle: string, message: string): void {
+    relayFromDevice(API_VERSION, handle, message);
 }
 
 function deviceRecord(device: RemoteDevice): Record<string, string> {

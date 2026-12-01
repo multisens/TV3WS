@@ -15,7 +15,7 @@ import {
     type NodeMetadata,
     type TransitionMetadata,
 } from './types';
-import { removeRemoteDevice } from './manager';
+import { announceDevice, relayDeviceMessage, removeRemoteDevice } from './manager';
 import { closeEntryPoint, entryPointUrl } from './entry-point';
 
 enum InterfaceType {
@@ -109,6 +109,20 @@ export default class RemoteDevice {
             return '';
         }
         return entryPointUrl(this.lwss, core.server.url);
+    }
+
+    // Figure C.7: connected while the WebSocket of the device is open.
+    public isConnected(): boolean {
+        return this.ws !== undefined;
+    }
+
+    // Sends a text message to the device; false if it is not connected.
+    public sendText(message: string): boolean {
+        if (!this.ws) {
+            return false;
+        }
+        this.ws.send(message);
+        return true;
     }
 
     public getCapabilities(): DeviceCapabilities[] {
@@ -209,14 +223,17 @@ export default class RemoteDevice {
         });
 
         ws.on('message', (message) => this.onWebSocketMessage(message));
+        announceDevice(this);
     }
 
-    // With a local client, passes the message on to it; otherwise, handles a
-    // transition or a capabilities message. A message that cannot be handled
-    // is logged and discarded.
+    // Relays the message to aop-sensory-effect-manager, for the
+    // sensory-effect class; then, with a local client, passes it on to it,
+    // and otherwise handles a transition or a capabilities message. A
+    // message that cannot be handled is logged and discarded.
     protected onWebSocketMessage(message: RawData): void {
         const msg = message.toString();
         logger.debug(`Device ${this.handle} sent message ${msg}`);
+        relayDeviceMessage(this.handle, msg);
 
         if (this.bridge) {
             this.sendLocalClientMessage(msg);

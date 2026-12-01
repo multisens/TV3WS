@@ -7,7 +7,8 @@ import {
 import { onAssociatedEnded } from '../../../modules/associated-app';
 import { onClientBlocked } from '../../../modules/client-revocation';
 import { listeners } from '../notifications/listeners';
-import { projectRegistry } from './projection';
+import { relayFromDevice } from '../../../modules/sensory-effect-relay';
+import { API_VERSION, projectRegistry } from './projection';
 import Registry from './registry';
 
 // Entry point identified by a token in the URL path: the one of the device
@@ -179,10 +180,15 @@ class RegistryManager {
     }
 
     // C.6.15.5: forwards a message of the device to the local client in the
-    // pair; a message of a replaced connection of the device is dropped
+    // pair and, for the sensory-effect class, a text one to the sensory
+    // effect relay; a message of a replaced connection of the device is
+    // dropped
     public forwardFromDevice(registry: Registry, ws: WebSocket, data: RawData, isBinary: boolean): void {
         if (!registry.isDeviceConnection(ws)) {
             return;
+        }
+        if (!isBinary) {
+            relayFromDevice(API_VERSION, registry.handle, data.toString());
         }
         registry.getPair()?.ws.send(data, { binary: isBinary });
     }

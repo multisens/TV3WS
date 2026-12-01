@@ -7,7 +7,6 @@ export const TOPICS = {
     current_user: 'aop/currentUser',
     current_service: 'aop/currentService',
     app_doc: 'aop/:serviceId/:appId/doc',
-    devices: 'aop/devices',
 };
 
 export function createFakeMqtt() {

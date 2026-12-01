@@ -24,6 +24,7 @@ process.env.TV3WS_WS_TLS = 'false';
 const fake = createFakeRedis();
 const store = fake.store;
 const published: [string, string][] = [];
+const RELAY_ROOT = 'aop/remote-devices/sensory-effect';
 
 function stub(rel: string, exports: object): void {
     const file = require.resolve(path.join(__dirname, '..', 'src', rel));
@@ -60,7 +61,7 @@ stub('mqtt-client', {
             return t.split('/').map(level => params[level.slice(1)] ?? level).join('/');
         },
     },
-    TOPICS: { devices: 'aop/devices', app_doc: 'aop/:serviceId/:appId/doc' },
+    TOPICS: { app_doc: 'aop/:serviceId/:appId/doc' },
 });
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -117,6 +118,16 @@ function listening(port: number): Promise<boolean> {
         });
         c.once('error', () => resolve(false));
     });
+}
+// Waits until the condition holds, for what arrives through a socket.
+async function waitFor(condition: () => boolean, timeoutMs = 2000): Promise<void> {
+    const start = Date.now();
+    while (!condition()) {
+        if (Date.now() - start > timeoutMs) {
+            throw new Error('tempo esgotado esperando a condicao');
+        }
+        await new Promise(res => setTimeout(res, 10));
+    }
 }
 // Range of the draw (WS_PORT_MIN..WS_PORT_MAX, read on every opening).
 function portRange(min: number, max = min): void {
@@ -213,7 +224,7 @@ test('registro com Redis normal; remocao que falha mantem o dispositivo; depois 
     assert.equal(d.status, 200);
     assert.equal(manager.getDeviceByHandle(handle), undefined);
     assert.equal(store.has(`remote-device:${handle}`), false);
-    assert.deepEqual(published[published.length - 1], ['aop/devices/teste', '']);
+    assert.equal(published.filter(([t]) => t.startsWith(RELAY_ROOT)).length, 0, 'classe fora de sensory-effect nao vai ao gestor');
     assert.equal(await listening(wsPort), false, 'a porta do dispositivo removido nao fica escutando');
     expectError(await call('DELETE', `/${handle}`), 305);
 });
@@ -595,3 +606,47 @@ async function waitForCondition(condition: () => boolean, timeoutMs = 2000): Pro
         await new Promise((resolve) => setTimeout(resolve, 10));
     }
 }
+
+test('classe sensory-effect: aviso ao gestor no registro, na conexao e no descadastro; repasse nos dois sentidos', async () => {
+    const devPort = await freePort();
+    portRange(devPort);
+    published.length = 0;
+    const r = await call('POST', '/', { deviceClass: 'sensory-effect', supportedTypes: ['WindType'] });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    const handle: string = r.json.handle;
+    const notice = (event: string, connected: boolean) => [`${RELAY_ROOT}/registry`, JSON.stringify({ event, handle, apiVersion: '2.0', connected })];
+    assert.deepEqual(published, [notice('registered', false)]);
+
+    const ws = new WebSocket(r.json.url);
+    const received: string[] = [];
+    ws.on('message', (m) => received.push(m.toString()));
+    await new Promise<void>((resolve, reject) => {
+        ws.once('open', () => resolve());
+        ws.once('error', reject);
+    });
+    await waitFor(() => published.length === 2);
+    assert.deepEqual(published[1], notice('updated', true));
+
+    // Table A.44 goes to the manager; what is not a JSON object does not.
+    const capabilities = JSON.stringify({ type: 'WindType', capabilities: [{ name: 'location', value: 'center' }] });
+    ws.send(capabilities);
+    ws.send('[1]');
+    ws.send('nao e json');
+    await waitFor(() => published.some(([t]) => t.endsWith('/from-device')));
+    await new Promise(res => setTimeout(res, 50));
+    assert.deepEqual(published.filter(([t]) => t.endsWith('/from-device')), [[`${RELAY_ROOT}/${handle}/from-device`, capabilities]]);
+
+    // Table A.43, from the manager to the device.
+    const request = JSON.stringify({ type: 'WindType', capabilities: [{ name: 'location' }] });
+    deliver(`${RELAY_ROOT}/${handle}/to-device`, request);
+    await waitFor(() => received.length === 1);
+    assert.deepEqual(received, [request]);
+
+    assert.equal((await call('DELETE', `/${handle}`)).status, 200);
+    assert.deepEqual(published[published.length - 1], notice('cancelled', false));
+    assert.equal(topicHandlers.has(`${RELAY_ROOT}/${handle}/to-device`), false, 'o repasse ao dispositivo termina com o registro');
+    ws.close();
+
+    await manager.clearStoredRegistry();
+    assert.deepEqual(published[published.length - 1], [`${RELAY_ROOT}/registry`, JSON.stringify({ event: 'cleared', apiVersion: '2.0' })]);
+});
