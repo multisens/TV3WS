@@ -29,7 +29,7 @@ function printLog(level: LogLevel, args: unknown[]): void {
         return;
     }
     const timestamp = new Date().toISOString();
-    console.log(`[${timestamp}] [${LOG_LEVEL}]`, ...args);
+    console.log(`[${timestamp}] [${level}]`, ...args);
 }
 
 // Unset or empty gives the default; another value stops the process.
