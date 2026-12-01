@@ -31,17 +31,27 @@ export async function startProjection(): Promise<void> {
 // whole record
 export function projectRegistry(handle: string, current: () => Registry | undefined): void {
     const previous = queueByHandle.get(handle) ?? cleared;
-    const next = previous
-        .then(() => writeAndAnnounce(handle, current()))
-        .catch((err: Error) => {
-            logger.error(`[v100.0 remote-device] projection of ${handle} not written: ${err.message}`);
-        });
+    const next = writeAfter(previous, handle, current);
     queueByHandle.set(handle, next);
-    void next.then(() => {
-        if (queueByHandle.get(handle) === next) {
-            queueByHandle.delete(handle);
-        }
-    });
+    void forgetWhenDone(handle, next);
+}
+
+// Waits for the previous write of the handle and writes; never rejects
+async function writeAfter(previous: Promise<void>, handle: string, current: () => Registry | undefined): Promise<void> {
+    await previous;
+    try {
+        await writeAndAnnounce(handle, current());
+    } catch (err) {
+        logger.error(`[v100.0 remote-device] projection of ${handle} not written: ${(err as Error).message}`);
+    }
+}
+
+// Drops the queue of the handle once its last write is done
+async function forgetWhenDone(handle: string, next: Promise<void>): Promise<void> {
+    await next;
+    if (queueByHandle.get(handle) === next) {
+        queueByHandle.delete(handle);
+    }
 }
 
 async function writeAndAnnounce(handle: string, registry: Registry | undefined): Promise<void> {
