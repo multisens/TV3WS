@@ -8,7 +8,7 @@ import dtvContextAPI from './api/dtv-context';
 import aopCommunicationAPI from './api/aop-communication';
 import userAPI from './api/users';
 import remoteDeviceAPI from './api/remotedevice';
-import sensoryEffectAPI from './api/sensory-effect';
+import sensoryEffectAPI from './api/sensory-effects';
 import v100 from './v100.0';
 
 // No credential is checked here; client-identification only issues them.

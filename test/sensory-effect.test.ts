@@ -28,7 +28,7 @@ stub('modules/remotedevice-manager/manager', {
     getDevicesByClass: () => [fakeDevice],
 });
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const service = require('../src/api/sensory-effect/service').default as typeof import('../src/api/sensory-effect/service').default;
+const service = require('../src/api/sensory-effects/service').default as typeof import('../src/api/sensory-effects/service').default;
 
 const cmd = (properties: { name: string; value: unknown }[]) =>
     ({ effectType: 'LightType', action: 'start', properties }) as never;
