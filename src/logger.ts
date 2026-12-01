@@ -10,7 +10,7 @@ const DEFAULT_LOG_LEVEL: LogLevel = 'ERROR';
 
 dotenv.config();
 
-const LOG_LEVEL: LogLevel = (process.env.LOG_LEVEL as LogLevel) || DEFAULT_LOG_LEVEL;
+const LOG_LEVEL = logLevelFromEnv(process.env.LOG_LEVEL);
 
 function debug(...args: unknown[]): void {
     printLog('DEBUG', args);
@@ -30,6 +30,18 @@ function printLog(level: LogLevel, args: unknown[]): void {
     }
     const timestamp = new Date().toISOString();
     console.log(`[${timestamp}] [${LOG_LEVEL}]`, ...args);
+}
+
+// Unset or empty gives the default; another value stops the process.
+function logLevelFromEnv(raw: string | undefined): LogLevel {
+    if (raw === undefined || raw.trim() === '') {
+        return DEFAULT_LOG_LEVEL;
+    }
+    const level = LOG_LEVELS.find((candidate) => candidate === raw.trim());
+    if (level === undefined) {
+        throw new Error(`LOG_LEVEL must be one of ${LOG_LEVELS.join(', ')}, got '${raw}'`);
+    }
+    return level;
 }
 
 export default {

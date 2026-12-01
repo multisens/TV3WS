@@ -1,6 +1,7 @@
 import Redis, { RedisOptions } from 'ioredis';
 import * as dotenv from 'dotenv';
 import logger from './logger';
+import { positiveIntFromEnv, stringFromEnv } from './util';
 
 // The Redis client of tv3ws, shared by its modules.
 
@@ -29,8 +30,8 @@ dotenv.config();
 
 export function redisOptions(overrides: RedisOptions = {}): RedisOptions {
     return {
-        host: process.env.REDIS_HOST || 'localhost',
-        port: parseInt(process.env.REDIS_PORT || '6379'),
+        host: stringFromEnv('REDIS_HOST'),
+        port: positiveIntFromEnv('REDIS_PORT'),
         // The connection opens at boot (connectRedis) or on the first command:
         // importing the module opens no socket.
         lazyConnect: true,

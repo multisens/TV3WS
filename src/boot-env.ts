@@ -4,6 +4,8 @@ import { assertEnv } from './util';
 const REQUIRED_ENV = [
     'MQTT_HOST',
     'REDIS_HOST',
+    'REDIS_PORT',
+    'SERVER_URL',
     'JWT_SECRET',
     'JWT_ISSUER',
     'HTTP_PORT',

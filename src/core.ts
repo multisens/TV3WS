@@ -1,6 +1,7 @@
 import * as dotenv from 'dotenv';
 import logger from './logger';
 import { client } from './mqtt-client';
+import { stringFromEnv } from './util';
 
 // Before the globals, which read the environment.
 dotenv.config();
@@ -34,7 +35,7 @@ const SUBSCRIBE_OPTIONS = { qos: 1, nl: true } as const;
 
 const data: CoreData = {
     server: {
-        url: process.env.SERVER_URL as string,
+        url: stringFromEnv('SERVER_URL'),
     },
 };
 

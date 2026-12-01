@@ -1,6 +1,7 @@
 import * as dotenv from 'dotenv';
 import mqtt, { MqttClient } from 'mqtt';
 import logger from './logger';
+import { stringFromEnv } from './util';
 
 // The MQTT client of tv3ws: handlers by exact topic, the subscription made
 // with the first handler and undone with the last.
@@ -16,12 +17,11 @@ export const TOPICS = {
 const CLIENT_ID = 'tv3ws-client';
 const CONNECT_TIMEOUT_MS = 4000;
 const PROTOCOL_VERSION = 5;
-const DEFAULT_BROKER_HOST = 'localhost';
 const SUBSCRIBE_OPTIONS = { qos: 1, nl: true } as const;
 
 dotenv.config();
 
-const brokerHost = process.env.MQTT_HOST || DEFAULT_BROKER_HOST;
+const brokerHost = stringFromEnv('MQTT_HOST');
 export const client: MqttClient = mqtt.connect(`mqtt://${brokerHost}`, {
     clientId: CLIENT_ID,
     clean: true,
