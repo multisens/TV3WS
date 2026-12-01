@@ -19,8 +19,12 @@ async function closedPort(): Promise<number> {
 
 async function elapsed(p: Promise<unknown>): Promise<{ ms: number; err?: Error }> {
     const t0 = Date.now();
-    try { await p; return { ms: Date.now() - t0 }; }
-    catch (err) { return { ms: Date.now() - t0, err: err as Error }; }
+    try {
+        await p;
+        return { ms: Date.now() - t0 };
+    } catch (err) {
+        return { ms: Date.now() - t0, err: err as Error };
+    }
 }
 
 test('opcoes: limite por comando abaixo dos 2 s da borda, poucas tentativas, fila offline ligada', () => {
@@ -43,12 +47,16 @@ test('Redis fora do ar (porta fechada): o comando rejeita em menos de 1,5 s', as
         const r = await elapsed(c.get('x'));
         assert.ok(r.err, 'esperava rejeicao');
         assert.ok(r.ms < 1500, `levou ${r.ms} ms`);
-    } finally { c.disconnect(); }
+    } finally {
+        c.disconnect();
+    }
 });
 
 test('Redis congelado (aceita e nao responde): o comando rejeita no commandTimeout', async () => {
     const accepted: net.Socket[] = [];
-    const silent = net.createServer(s => { accepted.push(s); }).listen(0, '127.0.0.1');
+    const silent = net.createServer((s) => {
+        accepted.push(s);
+    }).listen(0, '127.0.0.1');
     await new Promise(r => silent.once('listening', r));
     const port = (silent.address() as AddressInfo).port;
     const c = new Redis(redisOptions({ host: '127.0.0.1', port, enableReadyCheck: false }));
@@ -59,7 +67,9 @@ test('Redis congelado (aceita e nao responde): o comando rejeita no commandTimeo
         assert.ok(r.ms >= 1400 && r.ms < 2000, `levou ${r.ms} ms`);
     } finally {
         c.disconnect();
-        accepted.forEach(s => s.destroy());
+        for (const s of accepted) {
+            s.destroy();
+        }
         await new Promise<void>(r => silent.close(() => r()));
     }
 });
@@ -67,17 +77,21 @@ test('Redis congelado (aceita e nao responde): o comando rejeita no commandTimeo
 test('log de eventos: primeira falha de cada sequencia, perda de conexao e recuperacao', () => {
     const ev = new EventEmitter();
     const lines: string[] = [];
-    const realLog = console.log;
-    console.log = (m: string) => { lines.push(`LOG ${m}`); };
-    try {
-        logRedisEvents(ev as unknown as Redis, 'h:1', m => lines.push(m));
-        ev.emit('error', new Error('connect ECONNREFUSED'));
-        // Repeated: not logged again.
-        ev.emit('error', new Error('connect ECONNREFUSED'));
-        ev.emit('ready');
-        ev.emit('close');
-        ev.emit('end');
-    } finally { console.log = realLog; }
+    const log = {
+        info: (m: string): void => {
+            lines.push(`LOG ${m}`);
+        },
+        error: (m: string): void => {
+            lines.push(m);
+        },
+    };
+    logRedisEvents(ev as unknown as Redis, 'h:1', log);
+    ev.emit('error', new Error('connect ECONNREFUSED'));
+    // Repeated: not logged again.
+    ev.emit('error', new Error('connect ECONNREFUSED'));
+    ev.emit('ready');
+    ev.emit('close');
+    ev.emit('end');
     assert.deepEqual(lines, [
         '[redis] ERRO em h:1: connect ECONNREFUSED',
         'LOG [redis] pronto em h:1 (restabelecido apos 2 falha(s))',
