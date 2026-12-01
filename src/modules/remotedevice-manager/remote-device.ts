@@ -6,15 +6,12 @@ import { Application } from '../associated-app';
 import { AppNode } from '../doc-nodes';
 import {
     Action,
-    CapabilitiesMetadata,
-    ControlMetadata,
-    DeviceCapabilities,
-    EffectType,
     EventType,
     type ActionMetadata,
     type NodeMetadata,
     type TransitionMetadata,
 } from './types';
+import { SENSORY_EFFECT_CLASS } from '../sensory-effect-relay';
 import { announceDevice, relayDeviceMessage, removeRemoteDevice } from './manager';
 import { closeEntryPoint, entryPointUrl } from './entry-point';
 
@@ -41,7 +38,6 @@ export default class RemoteDevice {
     protected handle: string;
     protected deviceClass: string;
     protected supportedTypes: string[];
-    protected capabilities: DeviceCapabilities[];
 
     protected ws?: WebSocket;
     protected wss: WebSocketServer;
@@ -69,7 +65,6 @@ export default class RemoteDevice {
         this.supportedTypes = supportedTypes;
         this.handle = handle;
         this.wss = wss;
-        this.capabilities = capabilitiesOf(this.supportedTypes);
         this.subscribed = false;
         this.bridge = false;
         this.properties = new Map<string, string>();
@@ -83,7 +78,6 @@ export default class RemoteDevice {
     public update(deviceClass: string, supportedTypes: string[]): void {
         this.deviceClass = deviceClass;
         this.supportedTypes = supportedTypes;
-        this.capabilities = capabilitiesOf(this.supportedTypes);
     }
 
     public getClass(): string {
@@ -123,15 +117,6 @@ export default class RemoteDevice {
         }
         this.ws.send(message);
         return true;
-    }
-
-    public getCapabilities(): DeviceCapabilities[] {
-        return this.capabilities;
-    }
-
-    public controlDevice(command: ControlMetadata): void {
-        logger.debug(`[remote-device] control message to ${this.handle} at ${Date.now()}`);
-        this.sendWebSocketMessage(command);
     }
 
     public support(type: string): boolean {
@@ -228,8 +213,8 @@ export default class RemoteDevice {
 
     // Relays the message to aop-sensory-effect-manager, for the
     // sensory-effect class; then, with a local client, passes it on to it,
-    // and otherwise handles a transition or a capabilities message. A
-    // message that cannot be handled is logged and discarded.
+    // and otherwise, for another class, handles a transition. A message that
+    // cannot be handled is logged and discarded.
     protected onWebSocketMessage(message: RawData): void {
         const msg = message.toString();
         logger.debug(`Device ${this.handle} sent message ${msg}`);
@@ -237,6 +222,9 @@ export default class RemoteDevice {
 
         if (this.bridge) {
             this.sendLocalClientMessage(msg);
+            return;
+        }
+        if (this.deviceClass === SENSORY_EFFECT_CLASS) {
             return;
         }
 
@@ -251,51 +239,17 @@ export default class RemoteDevice {
         if (msg.includes('transition')) {
             const data: TransitionMetadata = JSON.parse(msg);
             this.publishTransitionMetadata(data);
-        } else if (msg.includes('capabilities')) {
-            this.onCapabilitiesMessage(msg);
         } else {
             logger.error('Message does not have the expected format.');
         }
     }
 
-    protected sendWebSocketMessage(data: NodeMetadata | ActionMetadata | ControlMetadata): void {
+    protected sendWebSocketMessage(data: NodeMetadata | ActionMetadata): void {
         if (!this.ws) {
             return;
         }
         logger.debug(`Sending message to device ${this.handle}: ${JSON.stringify(data)}`);
         this.ws.send(JSON.stringify(data));
-    }
-
-    // Replaces the capability of the effect type with the one received.
-    protected onCapabilitiesMessage(msg: string): void {
-        const data: CapabilitiesMetadata = JSON.parse(msg);
-
-        const known = this.capabilities.find((c) => c.effectType === data.type);
-        const newCapability: DeviceCapabilities = known || {
-            effectType: data.type as EffectType,
-            state: 'stopped',
-        };
-
-        for (const capability of data.capabilities) {
-            switch (capability.name) {
-                case 'state':
-                    newCapability.state = capability.value;
-                    break;
-                case 'location':
-                    // Table A.45
-                    newCapability.location = capability.value;
-                    break;
-                case 'preparationTime':
-                    newCapability.preparationTime = capability.value;
-                    break;
-                default:
-                    break;
-            }
-        }
-
-        this.capabilities = this.capabilities.filter((c) => c.effectType !== newCapability.effectType);
-        this.capabilities.push(newCapability);
-        logger.debug(`Received capabilities for ${this.deviceClass}: ${JSON.stringify(this.capabilities)}`);
     }
 
     // Preparation start of the node: sends the node metadata; any other
@@ -497,12 +451,4 @@ export default class RemoteDevice {
 // Topic of the value of a property of the node.
 function propertyValueTopic(topicPrefix: string | undefined, ifaceId: string): string {
     return `${topicPrefix}/${ifaceId}/attributionEvent/value`;
-}
-
-// One stopped capability per supported type.
-function capabilitiesOf(supportedTypes: string[]): DeviceCapabilities[] {
-    return supportedTypes.map((sType) => ({
-        effectType: sType as EffectType,
-        state: 'stopped',
-    }));
 }

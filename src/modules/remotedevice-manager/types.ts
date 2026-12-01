@@ -50,39 +50,3 @@ export type TransitionMetadata = {
     value?: string;
     user?: string;
 };
-
-export type CapabilitiesMetadata = {
-    type?: EffectType;
-    capabilities: (
-        | { name: 'state'; value: State }
-        | { name: 'location'; value: DeviceLocation }
-        | { name: 'preparationTime'; value: PreparationTime }
-    )[];
-};
-
-export type ControlMetadata = {
-    effectType: EffectType;
-    action: Action;
-    properties?: { name: string; value: unknown }[];
-};
-
-export type EffectType =
-    | 'LightType'
-    | 'TemperatureType'
-    | 'WindType'
-    | 'ScentType'
-    | 'VibrationType'
-    | 'SprayingType'
-    | 'FogType';
-export type State = 'preparing' | 'prepared' | 'playing' | 'stopped' | 'idle';
-// The position capability of the device is "location" (Table A.45, "NCL 3D
-// location type").
-export type DeviceLocation = string;
-export type PreparationTime = number;
-
-export type DeviceCapabilities = {
-    effectType: EffectType;
-    state: State;
-    location?: DeviceLocation;
-    preparationTime?: PreparationTime;
-};
