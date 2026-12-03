@@ -41,6 +41,12 @@ export function clientBlock(id: string): Promise<unknown> {
     return fcall('tv30_client_block', [id]);
 }
 
+// clients:display-name: the display-name of the authorization request of
+// the client (C.6.1.2), which the history of authorizations shows (C.4.2.2).
+export function clientDisplayName(id: string, displayName: string): Promise<unknown> {
+    return fcall('tv30_client_display_name', [id, displayName]);
+}
+
 // Adds to clients:authorized an id that has client:{id} and is not blocked.
 // Returns 1 if added, 0 otherwise.
 export async function clientAddAuthorized(id: string): Promise<number> {

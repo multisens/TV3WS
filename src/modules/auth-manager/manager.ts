@@ -5,6 +5,7 @@ import redis from '../../redis-client';
 import * as redisFunctions from '../../redis-functions';
 import { stringFromEnv } from '../../util';
 import { execOrThrow } from '../../util/redis-result';
+import { onClientBlocked } from '../client-revocation';
 dotenv.config();
 
 export type TokenAlg = 'HS256' | 'HS512' | 'RS256' | 'RS512';
@@ -43,6 +44,8 @@ const SCAN_COUNT = 200;
 
 const authorizedClients = new Map<string, Client>();
 const pendingClients = new Map<string, Client>();
+// The display-name of each pending client, stored with its authorization.
+const pendingNames = new Map<string, string>();
 
 // Authorized = member of clients:authorized. The set, not the in-memory
 // cache, decides, so that a block stored in Redis applies here too.
@@ -77,9 +80,10 @@ export async function authorizeClient(id: string, clientClass: ClientClass = 'st
 
 // The "yes" of a non-local client: nothing goes to Redis before the pairing
 // completes (C.4.2.3).
-export function startPairing(id: string): Client {
+export function startPairing(id: string, displayName: string): Client {
     const client = new Client(id, 'nonLocal');
     pendingClients.set(id, client);
+    pendingNames.set(id, displayName);
     return client;
 }
 
@@ -91,24 +95,37 @@ export function getPendingClient(id: string): Client | undefined {
 // pairing pop-up, ends the pending attempt.
 export function discardPending(id: string): void {
     pendingClients.delete(id);
+    pendingNames.delete(id);
 }
 
 // challenge-response checked: stores the authorization; if storing fails,
 // the client stays pending.
 export async function authorizePairedClient(client: Client): Promise<void> {
     const id = client.getId();
+    const displayName = pendingNames.get(id);
+    if (displayName !== undefined) {
+        await redisFunctions.clientDisplayName(id, displayName);
+    }
     await redisFunctions.clientAuthorize(id, clientFields(client));
     if (pendingClients.get(id) === client) {
         pendingClients.delete(id);
+        pendingNames.delete(id);
     }
     authorizedClients.set(id, client);
+}
+
+// The name the client gave in its authorization request (C.6.1.2), stored
+// once the viewer answers the pop-up, for the history of authorizations
+// (C.4.2.2).
+export async function recordDisplayName(id: string, displayName: string): Promise<void> {
+    await redisFunctions.clientDisplayName(id, displayName);
 }
 
 // Removes the client from the authorized ones and from the pending ones,
 // and adds it to clients:blocked; the client:{id} record stays.
 export async function blockClient(id: string): Promise<void> {
     authorizedClients.delete(id);
-    pendingClients.delete(id);
+    discardPending(id);
     await redisFunctions.clientBlock(id);
 }
 
@@ -218,3 +235,12 @@ function clientFields(client: Client): Record<string, string> {
     }
     return fields;
 }
+
+// A client blocked or removed in the history of authorizations (C.4.2.2)
+// leaves the memory: the next use reads its state from Redis.
+function forgetClient(id: string): void {
+    authorizedClients.delete(id);
+    discardPending(id);
+}
+
+onClientBlocked(forgetClient);

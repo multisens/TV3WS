@@ -235,6 +235,7 @@ async function checkAuthorization(params: AuthorizeParams, clientClass: ClientCl
     const authorized = await service.askAuthorization(params.displayName);
     if (!authorized) {
         // The refusal is stored at once, for both classes.
+        await manager.recordDisplayName(clientId, params.displayName);
         await manager.blockClient(clientId);
         returnError(res, 102, 'Viewer did not authorize the client.');
         return undefined;
@@ -242,8 +243,9 @@ async function checkAuthorization(params: AuthorizeParams, clientClass: ClientCl
     // The yes of a non-local client is stored only when /tv3/token checks the
     // challenge.
     if (clientClass === 'nonLocal') {
-        return manager.startPairing(clientId);
+        return manager.startPairing(clientId, params.displayName);
     }
+    await manager.recordDisplayName(clientId, params.displayName);
     return manager.authorizeClient(clientId, clientClass);
 }
 

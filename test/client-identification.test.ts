@@ -316,6 +316,8 @@ test('autorizar, recusar, emitir token e incluir no boot saem por FCALL das func
     assert.equal(tok.status, 200, JSON.stringify(tok.json));
     const fnNames = fake.fcalls.map(c => c[0]);
     assert.deepEqual(fnNames.filter(n => n === 'tv30_client_authorize').length, 1);
+    assert.ok(fnNames.indexOf('tv30_client_display_name') < fnNames.indexOf('tv30_client_authorize'), 'o nome vai antes da autorizacao');
+    assert.ok(fnNames.includes('tv30_client_display_name'));
     assert.ok(fnNames.includes('tv30_client_write'), 'rotacao/emissao gravam client:{id} pela funcao');
     const authorizeCall = fake.fcalls.find(c => c[0] === 'tv30_client_authorize')!;
     assert.equal(authorizeCall[1], cid);
@@ -325,7 +327,7 @@ test('autorizar, recusar, emitir token e incluir no boot saem por FCALL das func
     const no = randomUUID();
     fake.fcalls.length = 0;
     expectError(await authorize(no), 102);
-    assert.deepEqual(fake.fcalls, [['tv30_client_block', no]]);
+    assert.deepEqual(fake.fcalls, [['tv30_client_display_name', no, 'teste'], ['tv30_client_block', no]]);
 });
 
 test('autorizacao recusada pela funcao (esquema): 404 {error:200}, cliente fora de clients:authorized', async () => {

@@ -9,6 +9,7 @@ export {
     getClientAccessToken,
     getPendingClient,
     isAuthorized,
+    recordDisplayName,
     rotateRefreshToken,
     startPairing,
 } from './manager';

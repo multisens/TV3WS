@@ -183,6 +183,10 @@ export function createFakeRedis(): FakeRedis {
             ops.sadd('clients:blocked', id);
             return 1;
         },
+        tv30_client_display_name: ([id, displayName]) => {
+            ops.hset('clients:display-name', id, displayName);
+            return 1;
+        },
         tv30_client_add_authorized: ([id]) => {
             if (set('clients:blocked')?.has(id)) {
                 return 0;
