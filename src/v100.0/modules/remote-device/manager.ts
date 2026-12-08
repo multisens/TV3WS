@@ -5,14 +5,14 @@ import { positiveIntFromEnv } from '../../../util';
 import logger from '../../../logger';
 import {
     CLOSE_CLOSED_BY_DEVICE, CLOSE_DEVICE_UNAVAILABLE, CLOSE_REFUSED_BY_DEVICE, CLOSE_SESSION_LIMIT_REACHED,
-    CloseSession, parseDeviceMessage, parseJson, sendAndClose, SessionStateNotice,
+    CloseSession, parseDeviceMessage, parseJson, sendAndClose, SessionEnded, SessionRefused,
 } from './messages';
 import { onAssociatedEnded } from '../../../modules/associated-app';
 import { onClientBlocked } from '../../../modules/client-revocation';
 import { listeners } from '../notifications/listeners';
 import { relayFromDevice } from '../../../modules/sensory-effect-relay';
 import { API_VERSION, projectRegistry } from './projection';
-import Registry, { Session } from './registry';
+import Registry, { SENSORY_EFFECT_MANAGER_ID, Session } from './registry';
 
 // Entry point identified by a token in the URL path: the one of the device
 // (C.6.15.2) or the local one of a local client for the device (C.6.15.5)
@@ -42,6 +42,13 @@ const MAX_SESSIONS_PER_DEVICE = positiveIntFromEnv('MAX_SESSIONS_PER_DEVICE');
 
 // C.6.15.5: duration of the suspension of the sessions of a device
 const SESSION_SUSPENSION_MS = positiveIntFromEnv('SESSION_SUSPENSION_MS');
+
+// Close code of each refusal of a local connection (C.6.15.5)
+const CLOSE_CODE_OF_REFUSAL: Record<SessionRefused['reason'], number> = {
+    deviceUnavailable: CLOSE_DEVICE_UNAVAILABLE,
+    sessionLimitReached: CLOSE_SESSION_LIMIT_REACHED,
+    refusedByDevice: CLOSE_REFUSED_BY_DEVICE,
+};
 
 listeners.defineEventClass(REMOTE_DEVICE_EVENT_CLASS);
 
@@ -120,34 +127,52 @@ class RegistryManager {
         const { registry, clientId, clientType } = entryPoint;
 
         const session = registry.getSession(clientId);
-        if (session) {
-            const previous = session.ws;
-            session.ws = ws;
+        if (session?.peer.kind === 'client') {
+            const previous = session.peer.ws;
+            session.peer.ws = ws;
             previous.close();
             if (session.state === 'suspended') {
-                sendToClient(session, { event: 'sessionSuspended' });
+                deliver(registry, session, { event: 'sessionSuspended' });
             }
             return;
         }
 
-        if (registry.isBlocked(clientId)) {
-            sendAndClose(ws, { event: 'sessionRefused', reason: 'refusedByDevice' }, CLOSE_REFUSED_BY_DEVICE);
-            return;
-        }
-
-        if (!registry.isConnected()) {
-            sendAndClose(ws, { event: 'sessionRefused', reason: 'deviceUnavailable' }, CLOSE_DEVICE_UNAVAILABLE);
-            return;
-        }
-
-        if (registry.sessionCount() >= MAX_SESSIONS_PER_DEVICE) {
-            sendAndClose(ws, { event: 'sessionRefused', reason: 'sessionLimitReached' }, CLOSE_SESSION_LIMIT_REACHED);
+        const refusal = refusalOf(registry, clientId);
+        if (refusal) {
+            sendAndClose(ws, refusal, CLOSE_CODE_OF_REFUSAL[refusal.reason]);
             return;
         }
 
         const opened = registry.addSession(ws, clientId, clientType);
-        registry.notifyDevice({ event: 'sessionOpened', sessionId: opened.sessionId, clientType });
-        this.project(registry.handle);
+        this.open(registry, opened);
+    }
+
+    // C.6.15.4 and C.6.15.5: a message of aop-sensory-effect-manager for the
+    // device. Its first message forms its session, or gets the refusal of
+    // C.6.15.5 on the topic of the messages of the device; a message of a
+    // suspended session is discarded; the others go to the device in the
+    // envelope of Table C.X2. Returns false if the device is not connected
+    public sendFromManager(registry: Registry, text: string): boolean {
+        const message = parseJson(text);
+        if (message === undefined) {
+            discarded('client', SENSORY_EFFECT_MANAGER_ID, 'not JSON');
+            return registry.isConnected();
+        }
+        let session = registry.getSession(SENSORY_EFFECT_MANAGER_ID);
+        if (!session) {
+            const refusal = refusalOf(registry, SENSORY_EFFECT_MANAGER_ID);
+            if (refusal) {
+                relayFromDevice(API_VERSION, registry.handle, JSON.stringify(refusal));
+                return registry.isConnected();
+            }
+            session = registry.addManagerSession();
+            this.open(registry, session);
+        }
+        if (session.state === 'suspended') {
+            return false;
+        }
+        registry.sendText(JSON.stringify({ sessionId: session.sessionId, message }));
+        return true;
     }
 
     // Figure C.X1: the connection of the device was lost and its sessions
@@ -175,13 +200,11 @@ class RegistryManager {
     }
 
     // C.6.15.4, Table C.X2: forwards a message of the device, without the
-    // envelope, to the local client of the session in "sessionId" or, without
-    // it, to the local clients of every session. A binary message, one that
-    // is not JSON, one that is not an envelope and one with an unknown
-    // "sessionId" are discarded; the control message of Table C.X4 is
-    // handled and not forwarded. For the
-    // sensory-effect class, a text message also goes to the sensory effect
-    // relay. A message of a replaced connection of the device is dropped
+    // envelope, to the peer of the session in "sessionId" or, without it, to
+    // the peers of every session. A binary message, one that is not JSON,
+    // one that is not an envelope and one with an unknown "sessionId" are
+    // discarded; the control message of Table C.X4 is handled and not
+    // forwarded. A message of a replaced connection of the device is dropped
     public forwardFromDevice(registry: Registry, ws: WebSocket, data: RawData, isBinary: boolean): void {
         if (!registry.isDeviceConnection(ws)) {
             return;
@@ -191,8 +214,6 @@ class RegistryManager {
             return;
         }
         const text = data.toString();
-        relayFromDevice(API_VERSION, registry.handle, text);
-
         const parsed = parseDeviceMessage(text);
         if (parsed.kind === 'invalid') {
             discarded('device', registry.handle, parsed.reason);
@@ -203,10 +224,9 @@ class RegistryManager {
             return;
         }
         const { sessionId, message } = parsed.envelope;
-        const forwarded = JSON.stringify(message);
         if (sessionId === undefined) {
             for (const session of registry.getSessions()) {
-                session.ws.send(forwarded);
+                deliver(registry, session, message);
             }
             return;
         }
@@ -215,7 +235,7 @@ class RegistryManager {
             discarded('device', registry.handle, `no session ${sessionId}`);
             return;
         }
-        session.ws.send(forwarded);
+        deliver(registry, session, message);
     }
 
     // C.6.15.4, Table C.X2: forwards a message of a local client to the
@@ -309,10 +329,10 @@ class RegistryManager {
         }
         for (const registry of this.registryByHandle.values()) {
             const session = registry.getSession(clientId);
-            if (!session) {
+            if (session?.peer.kind !== 'client') {
                 continue;
             }
-            const ws = session.ws;
+            const ws = session.peer.ws;
             this.closeSession(registry, session);
             ws.close();
         }
@@ -361,7 +381,15 @@ class RegistryManager {
     // Enqueues the projection in Redis of the registry of the handle, after
     // the change in memory
     protected project(handle: string): void {
-        projectRegistry(handle, () => this.registryByHandle.get(handle));
+        const current = () => this.registryByHandle.get(handle);
+        const sendFromManager = (registry: Registry, message: string) => this.sendFromManager(registry, message);
+        projectRegistry(handle, current, sendFromManager);
+    }
+
+    // Tells the device the new session (Table C.X3) and projects the registry
+    protected open(registry: Registry, session: Session): void {
+        registry.notifyDevice({ event: 'sessionOpened', sessionId: session.sessionId, clientType: session.clientType });
+        this.project(registry.handle);
     }
 
     // Ends the session and tells the device
@@ -371,9 +399,10 @@ class RegistryManager {
         this.project(registry.handle);
     }
 
-    // Table C.X4: ends the session in "sessionId", telling its local client
-    // and then the device, and blocks the client if "block" is true; an
-    // unknown "sessionId" is discarded
+    // Table C.X4: ends the session in "sessionId", telling its local client,
+    // with blockedByDevice if "block" is true, and then the device, and
+    // blocks the client if "block" is true; an unknown "sessionId" is
+    // discarded
     protected closeSessionByDevice(registry: Registry, request: CloseSession): void {
         const session = registry.getSessionById(request.sessionId);
         if (!session) {
@@ -384,7 +413,8 @@ class RegistryManager {
             registry.block(session.clientId);
         }
         registry.removeSession(session);
-        sendAndClose(session.ws, { event: 'sessionEnded', reason: 'closedByDevice' }, CLOSE_CLOSED_BY_DEVICE);
+        const reason = request.block ? 'blockedByDevice' : 'closedByDevice';
+        end(registry, session, { event: 'sessionEnded', reason }, CLOSE_CLOSED_BY_DEVICE);
         this.tellDeviceEnded(registry, session);
         this.project(registry.handle);
     }
@@ -426,7 +456,7 @@ class RegistryManager {
         }
         for (const session of registry.getSessions()) {
             session.state = 'suspended';
-            sendToClient(session, { event: 'sessionSuspended' });
+            deliver(registry, session, { event: 'sessionSuspended' });
         }
         registry.startSuspension(SESSION_SUSPENSION_MS, () => this.expireSuspension(registry));
     }
@@ -437,7 +467,7 @@ class RegistryManager {
         for (const session of registry.getSessions()) {
             registry.removeSession(session);
             registry.recordEndedWhileDisconnected(session);
-            sendAndClose(session.ws, { event: 'sessionEnded', reason: 'deviceUnavailable' }, CLOSE_DEVICE_UNAVAILABLE);
+            end(registry, session, { event: 'sessionEnded', reason: 'deviceUnavailable' }, CLOSE_DEVICE_UNAVAILABLE);
         }
         this.project(registry.handle);
     }
@@ -457,7 +487,7 @@ class RegistryManager {
         }
         for (const session of resumed) {
             session.state = 'active';
-            sendToClient(session, { event: 'sessionResumed' });
+            deliver(registry, session, { event: 'sessionResumed' });
         }
     }
 
@@ -467,7 +497,7 @@ class RegistryManager {
     protected endSessionsByUnavailability(registry: Registry): void {
         for (const session of registry.getSessions()) {
             registry.removeSession(session);
-            sendAndClose(session.ws, { event: 'sessionEnded', reason: 'deviceUnavailable' }, CLOSE_DEVICE_UNAVAILABLE);
+            end(registry, session, { event: 'sessionEnded', reason: 'deviceUnavailable' }, CLOSE_DEVICE_UNAVAILABLE);
             this.tellDeviceEnded(registry, session);
         }
     }
@@ -496,8 +526,42 @@ class RegistryManager {
     }
 }
 
-function sendToClient(session: Session, notice: SessionStateNotice): void {
-    session.ws.send(JSON.stringify(notice));
+// C.6.15.5: the refusal of a new session of the client with the device:
+// blocked, device not available or limit of sessions reached; undefined if
+// the session can be formed
+function refusalOf(registry: Registry, clientId: string): SessionRefused | undefined {
+    if (registry.isBlocked(clientId)) {
+        return { event: 'sessionRefused', reason: 'refusedByDevice' };
+    }
+    if (!registry.isConnected()) {
+        return { event: 'sessionRefused', reason: 'deviceUnavailable' };
+    }
+    if (registry.sessionCount() >= MAX_SESSIONS_PER_DEVICE) {
+        return { event: 'sessionRefused', reason: 'sessionLimitReached' };
+    }
+    return undefined;
+}
+
+// Delivers to the peer of the session a message of the device or of
+// TV 3.0 WebServices: to the local client on its connection, to
+// aop-sensory-effect-manager on the topic of the messages of the device
+function deliver(registry: Registry, session: Session, message: unknown): void {
+    const text = JSON.stringify(message);
+    if (session.peer.kind === 'client') {
+        session.peer.ws.send(text);
+        return;
+    }
+    relayFromDevice(API_VERSION, registry.handle, text);
+}
+
+// Tells the peer of the session its end and, for a local client, closes
+// its connection with the code
+function end(registry: Registry, session: Session, ended: SessionEnded, code: number): void {
+    if (session.peer.kind === 'client') {
+        sendAndClose(session.peer.ws, ended, code);
+        return;
+    }
+    deliver(registry, session, ended);
 }
 
 // Logs a message discarded by the forwarding: from the device of the handle

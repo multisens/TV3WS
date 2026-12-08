@@ -587,7 +587,7 @@ test('closeSession: o cliente recebe sessionEnded/closedByDevice (4004), depois 
     assert.equal(again.readyState, WebSocket.OPEN);
 });
 
-test('closeSession com block: o cliente é recusado com refusedByDevice (4003) enquanto o registro existir; os outros não', async () => {
+test('closeSession com block: o cliente recebe blockedByDevice (4004) e depois é recusado com refusedByDevice (4003) enquanto o registro existir; os outros não', async () => {
     const { registry, device, deviceInbox } = await connectedDevice();
     const url = localUrlOf(registry, 'sa', 'standAlone');
     const client = await open(url);
@@ -597,7 +597,7 @@ test('closeSession com block: o cliente é recusado com refusedByDevice (4003) e
     const clientClosed = closeCode(client);
     device.send(JSON.stringify({ event: 'closeSession', sessionId, block: true }));
     assert.equal(await clientClosed, 4004);
-    assert.deepEqual(inbox(client), [{ event: 'sessionEnded', reason: 'closedByDevice' }]);
+    assert.deepEqual(inbox(client), [{ event: 'sessionEnded', reason: 'blockedByDevice' }]);
 
     for (let attempt = 0; attempt < 2; attempt++) {
         const refused = await open(url);
@@ -910,28 +910,40 @@ test('fim da aplicacao associada: registros que ela fez sao removidos', async ()
     await startApplication(APP_A);
 });
 
-test('classe sensory-effect: aviso ao gestor depois da projecao, repasse nos dois sentidos, e a partida avisa que nada sobrou', async () => {
-    const root = 'aop/remote-devices/sensory-effect';
-    const notices = () => mqtt.published.filter(([t]) => t === `${root}/registry`).map(([, m]) => JSON.parse(m));
+const SE_ROOT = 'aop/remote-devices/sensory-effect';
+
+// Messages of the device published to aop-sensory-effect-manager
+const fromDevice = (handle: string) => mqtt.published
+    .filter(([t]) => t === `${SE_ROOT}/${handle}/from-device`)
+    .map(([, m]) => JSON.parse(m));
+
+// A message of aop-sensory-effect-manager for the device
+const toDevice = (handle: string, message: unknown) =>
+    mqtt.deliver(`${SE_ROOT}/${handle}/to-device`, JSON.stringify(message));
+
+// Registers and connects a device of the sensory-effect class, relayed to
+// aop-sensory-effect-manager
+async function sensoryDevice(): Promise<{ handle: string; registry: Registry; device: WebSocket; deviceInbox: unknown[] }> {
+    const reg = await registerIn('sensory-effect');
+    const device = await open(reg.url);
+    await waitFor(() => isConnected(reg.handle));
+    await waitFor(() => mqtt.handlers.has(`${SE_ROOT}/${reg.handle}/to-device`));
+    await waitFor(() => projected(reg.handle)?.state === 'connected');
+    const registry = registries.getRegistryByHandle(reg.handle);
+    return { handle: reg.handle, registry, device, deviceInbox: inbox(device) };
+}
+
+test('classe sensory-effect: aviso ao gestor depois da projecao, cancelamento e a partida avisa que nada sobrou', async () => {
+    const notices = () => mqtt.published.filter(([t]) => t === `${SE_ROOT}/registry`).map(([, m]) => JSON.parse(m));
     mqtt.published.length = 0;
     const reg = await registerIn('sensory-effect');
     await waitFor(() => notices().length === 1);
     assert.deepEqual(notices(), [{ event: 'registered', handle: reg.handle, apiVersion: '100.0', connected: false }]);
     assert.ok(projected(reg.handle), 'o aviso vem depois da projecao');
 
-    const device = await open(reg.url);
+    await open(reg.url);
     await waitFor(() => notices().length === 2);
     assert.deepEqual(notices()[1], { event: 'updated', handle: reg.handle, apiVersion: '100.0', connected: true });
-
-    const transition = JSON.stringify({ nodeId: 'n1', eventType: 'presentation', transition: 'starts' });
-    device.send(transition);
-    await waitFor(() => mqtt.published.some(([t]) => t === `${root}/${reg.handle}/from-device`));
-    assert.deepEqual(mqtt.published.filter(([t]) => t.endsWith('/from-device')), [[`${root}/${reg.handle}/from-device`, transition]]);
-
-    const command = JSON.stringify({ nodeId: 'n2', effectType: 'WindType', action: 'start', properties: [] });
-    await mqtt.deliver(`${root}/${reg.handle}/to-device`, command);
-    await waitFor(() => inbox(device).length === 1);
-    assert.deepEqual(inbox(device), [JSON.parse(command)]);
 
     // Another class is not told to the manager nor relayed.
     const other = await registerIn('c');
@@ -941,10 +953,93 @@ test('classe sensory-effect: aviso ao gestor depois da projecao, repasse nos doi
     assert.equal((await call('DELETE', v100(`/${reg.handle}`))).status, 200);
     await waitFor(() => notices().some((n) => n.event === 'cancelled'));
     assert.deepEqual(notices()[notices().length - 1], { event: 'cancelled', handle: reg.handle, apiVersion: '100.0', connected: false });
-    assert.equal(mqtt.handlers.has(`${root}/${reg.handle}/to-device`), false);
+    assert.equal(mqtt.handlers.has(`${SE_ROOT}/${reg.handle}/to-device`), false);
 
     await startProjection();
     assert.deepEqual(notices()[notices().length - 1], { event: 'cleared', apiVersion: '100.0' });
+});
+
+test('gestor: o primeiro comando forma a sessão (sensoryEffectManager) e vai no envelope; a resposta volta sem envelope', async () => {
+    const { handle, registry, device, deviceInbox } = await sensoryDevice();
+    const command = { nodeId: 'n2', effectType: 'WindType', action: 'start', properties: [] };
+    await toDevice(handle, command);
+    await waitFor(() => deviceInbox.length === 2);
+    const sessionId = registry.getSession('aop-sensory-effect-manager')?.sessionId;
+    assert.ok(sessionId);
+    assert.deepEqual(deviceInbox, [
+        { event: 'sessionOpened', sessionId, clientType: 'sensoryEffectManager' },
+        { sessionId, message: command },
+    ]);
+
+    const transition = { nodeId: 'n2', eventType: 'presentation', transition: 'starts' };
+    device.send(JSON.stringify({ sessionId, message: transition }));
+    device.send(JSON.stringify({ message: { type: 'WindType', capabilities: [] } }));
+    await waitFor(() => fromDevice(handle).length === 2);
+    assert.deepEqual(fromDevice(handle), [transition, { type: 'WindType', capabilities: [] }]);
+
+    await toDevice(handle, { nodeId: 'n2', effectType: 'WindType', action: 'stop', properties: [] });
+    await waitFor(() => deviceInbox.length === 3);
+    assert.equal(registry.sessionCount(), 1, 'a sessão do gestor é uma só');
+});
+
+test('gestor: a mensagem da sessão de um cliente não vai ao gestor', async () => {
+    const { handle, registry, device, deviceInbox } = await sensoryDevice();
+    await toDevice(handle, { type: 'WindType', capabilities: [{ name: 'location' }] });
+    const client = await open(localUrlOf(registry, 'sa', 'standAlone'));
+    await waitFor(() => deviceInbox.length === 3);
+    const clientSessionId = registry.getSession('sa')?.sessionId;
+
+    device.send(JSON.stringify({ sessionId: clientSessionId, message: 'só do cliente' }));
+    await waitFor(() => inbox(client).length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(fromDevice(handle), []);
+});
+
+test('gestor: sem vaga, o comando recebe sessionRefused/sessionLimitReached no tópico do dispositivo', async () => {
+    const { handle, registry, deviceInbox } = await sensoryDevice();
+    await open(localUrlOf(registry, 'sa1', 'standAlone'));
+    await open(localUrlOf(registry, 'sa2', 'standAlone'));
+    await waitFor(() => deviceInbox.length === 2);
+
+    await toDevice(handle, { nodeId: 'n1', effectType: 'WindType', action: 'start', properties: [] });
+    await waitFor(() => fromDevice(handle).length === 1);
+    assert.deepEqual(fromDevice(handle), [{ event: 'sessionRefused', reason: 'sessionLimitReached' }]);
+    assert.equal(deviceInbox.length, 2);
+});
+
+test('gestor: closeSession com block dá blockedByDevice; o comando seguinte, refusedByDevice', async () => {
+    const { handle, registry, device, deviceInbox } = await sensoryDevice();
+    await toDevice(handle, { type: 'WindType', capabilities: [{ name: 'location' }] });
+    await waitFor(() => deviceInbox.length === 2);
+    const sessionId = registry.getSession('aop-sensory-effect-manager')?.sessionId;
+
+    device.send(JSON.stringify({ event: 'closeSession', sessionId, block: true }));
+    await waitFor(() => fromDevice(handle).length === 1);
+    assert.deepEqual(fromDevice(handle), [{ event: 'sessionEnded', reason: 'blockedByDevice' }]);
+    await waitFor(() => deviceInbox.length === 3);
+    assert.deepEqual(deviceInbox[2], { event: 'sessionClosed', sessionId, clientType: 'sensoryEffectManager' });
+
+    await toDevice(handle, { nodeId: 'n1', effectType: 'WindType', action: 'start', properties: [] });
+    await waitFor(() => fromDevice(handle).length === 2);
+    assert.deepEqual(fromDevice(handle)[1], { event: 'sessionRefused', reason: 'refusedByDevice' });
+    assert.equal(deviceInbox.length, 3);
+});
+
+test('gestor: a queda suspende a sessão e descarta os comandos; a volta a retoma', async () => {
+    const { handle, registry, device, deviceInbox } = await sensoryDevice();
+    await toDevice(handle, { type: 'WindType', capabilities: [{ name: 'location' }] });
+    await waitFor(() => deviceInbox.length === 2);
+    const sessionId = registry.getSession('aop-sensory-effect-manager')?.sessionId;
+
+    device.close();
+    await waitFor(() => fromDevice(handle).length === 1);
+    assert.deepEqual(fromDevice(handle), [{ event: 'sessionSuspended' }]);
+    await toDevice(handle, { nodeId: 'n1', effectType: 'WindType', action: 'start', properties: [] });
+
+    const back = await open(reconnectUrl(handle));
+    await waitFor(() => fromDevice(handle).length === 2);
+    assert.deepEqual(fromDevice(handle)[1], { event: 'sessionResumed' });
+    assert.deepEqual(inbox(back), [{ event: 'sessionResumed', sessionId, clientType: 'sensoryEffectManager' }]);
 });
 
 function stub(rel: string, exports: object): void {

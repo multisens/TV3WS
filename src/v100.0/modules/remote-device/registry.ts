@@ -2,23 +2,28 @@ import { v4 as uuidv4 } from 'uuid';
 import { WebSocket } from 'ws';
 import { generateToken } from '../../util/token';
 import { ClientType } from '../../util/client';
-import { SessionNotice } from './messages';
+import { SessionClientType, SessionNotice } from './messages';
 
-// C.6.15.1: communication session of a local client with the device;
-// suspended while the connection of the device is lost
+// clientId of the session of aop-sensory-effect-manager
+export const SENSORY_EFFECT_MANAGER_ID = 'aop-sensory-effect-manager';
+
+// C.6.15.1: communication session with the device, suspended while the
+// connection of the device is lost: of a local client, on its connection
+// to the local entry point, or of aop-sensory-effect-manager, through the
+// broker
 export type Session = {
     sessionId: string;
-    ws: WebSocket;
     clientId: string;
-    clientType: ClientType;
+    clientType: SessionClientType;
     state: 'active' | 'suspended';
+    peer: { kind: 'client'; ws: WebSocket } | { kind: 'manager' };
 };
 
 // Table C.X3: a session that ended while the connection of the device was
 // lost, told to the device when it connects again
 export type EndedSession = {
     sessionId: string;
-    clientType: ClientType;
+    clientType: SessionClientType;
 };
 
 export default class Registry {
@@ -131,7 +136,7 @@ export default class Registry {
 
     public getSessionByConnection(ws: WebSocket): Session | undefined {
         for (const session of this.sessions.values()) {
-            if (session.ws === ws) {
+            if (session.peer.kind === 'client' && session.peer.ws === ws) {
                 return session;
             }
         }
@@ -141,9 +146,20 @@ export default class Registry {
     // Forms the session of the client, with a sessionId unique among the
     // sessions of the device
     public addSession(ws: WebSocket, clientId: string, clientType: ClientType): Session {
-        const session: Session = { sessionId: uuidv4(), ws, clientId, clientType, state: 'active' };
-        this.sessions.set(clientId, session);
-        return session;
+        return this.add({
+            sessionId: uuidv4(), clientId, clientType, state: 'active', peer: { kind: 'client', ws },
+        });
+    }
+
+    // Forms the session of aop-sensory-effect-manager
+    public addManagerSession(): Session {
+        return this.add({
+            sessionId: uuidv4(),
+            clientId: SENSORY_EFFECT_MANAGER_ID,
+            clientType: 'sensoryEffectManager',
+            state: 'active',
+            peer: { kind: 'manager' },
+        });
     }
 
     public removeSession(session: Session): void {
@@ -179,6 +195,11 @@ export default class Registry {
     public cancelSuspension(): void {
         clearTimeout(this.suspensionTimer);
         this.suspensionTimer = undefined;
+    }
+
+    protected add(session: Session): Session {
+        this.sessions.set(session.clientId, session);
+        return session;
     }
 
     // Sends the Table C.X3 message to the device, if it is connected

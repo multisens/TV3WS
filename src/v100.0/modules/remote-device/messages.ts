@@ -7,12 +7,16 @@ export const CLOSE_DEVICE_UNAVAILABLE = 4002;
 export const CLOSE_REFUSED_BY_DEVICE = 4003;
 export const CLOSE_CLOSED_BY_DEVICE = 4004;
 
+// Table C.X3: who holds the session; aop-sensory-effect-manager has a value
+// of its own, outside the two of the table
+export type SessionClientType = ClientType | 'sensoryEffectManager';
+
 // C.6.15.4, Table C.X3: message to the device on each formation and end of
 // a communication session
 export type SessionNotice = {
     event: 'sessionOpened' | 'sessionResumed' | 'sessionClosed';
     sessionId: string;
-    clientType: ClientType;
+    clientType: SessionClientType;
 };
 
 // C.6.15.5: messages to the local client refused or whose session ends
@@ -23,7 +27,7 @@ export type SessionRefused = {
 
 export type SessionEnded = {
     event: 'sessionEnded';
-    reason: 'deviceUnavailable' | 'closedByDevice';
+    reason: 'deviceUnavailable' | 'closedByDevice' | 'blockedByDevice';
 };
 
 // C.6.15.5: messages to the local client whose session is suspended or
