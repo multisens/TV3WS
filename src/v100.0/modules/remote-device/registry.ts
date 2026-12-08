@@ -104,7 +104,7 @@ export default class Registry {
         return localTokens;
     }
 
-    // Figure C.7: Connected while there is a connection of the device
+    // Figure C.X1: Connected while there is a connection of the device
     public isConnected(): boolean {
         return this.ws !== undefined;
     }

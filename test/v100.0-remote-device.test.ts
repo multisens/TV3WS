@@ -171,7 +171,7 @@ test('ponto de entrada: 404 para token inventado, outro caminho e registro remov
     assert.equal(await connect(reg.url), 404);
 });
 
-test('ciclo de vida: conecta, cai e reconecta; a segunda conexão substitui a primeira (Figura C.7)', async () => {
+test('ciclo de vida: conecta, cai e reconecta; a segunda conexão substitui a primeira (Figura C.X1)', async () => {
     const reg = await register();
     assert.equal(isConnected(reg.handle), false);
 
@@ -236,7 +236,7 @@ test('listagem: 107 sem a classe de cliente local repassada pela borda (C.6.15.5
     assert.equal((await other.json()).error, 107);
 });
 
-test('sequence por classe: sobe a cada available e unavailable, não na troca de conexão (Tabela C.87)', async () => {
+test('sequence por classe: sobe a cada available e unavailable, não na troca de conexão (Tabela C.X5)', async () => {
     const sequence = (deviceClass: string) => registries.getSequence(deviceClass);
     const start = sequence('c');
     assert.equal(sequence('classe-sem-eventos'), 0);
