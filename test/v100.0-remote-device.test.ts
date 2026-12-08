@@ -57,6 +57,8 @@ process.env.WS_PORT_MIN = '46800';
 process.env.WS_PORT_MAX = '46899';
 process.env.LISTEN_ATTEMPTS = '10';
 process.env.MAX_REGISTRATIONS = '3';
+process.env.MAX_SESSIONS_PER_DEVICE = '2';
+process.env.SESSION_SUSPENSION_MS = '200';
 process.env.PING_INTERVAL_MS = '100';
 const fake = createFakeRedis();
 const mqtt = createFakeMqtt();
@@ -67,7 +69,7 @@ stub('mqtt-client', { default: mqtt.mqttClient, TOPICS, client: mqtt.client });
 /* eslint-disable @typescript-eslint/no-var-requires */
 
 const app = require('../src/app').default;
-const { startEntryServer, stopEntryServer, localEntryPointUrl } = require('../src/v100.0/modules/remote-device/entry-server');
+const { startEntryServer, stopEntryServer, entryPointUrl, localEntryPointUrl } = require('../src/v100.0/modules/remote-device/entry-server');
 const { registries } = require('../src/v100.0/modules/remote-device/manager');
 const { startNotificationServer, stopNotificationServer } = require('../src/v100.0/modules/notifications/server');
 
@@ -284,163 +286,418 @@ test('servidores de entrada: cada um aceita só o seu tipo de token; local é ws
     assert.equal(await connect(localTokenOnDevice), 404);
 });
 
-test('par: forma na conexão local; o dispositivo recebe pairFormed (Figura C.8, Tabela C.86)', async () => {
+test('sessão: forma na conexão local; o dispositivo recebe sessionOpened, sem evento (Tabela C.X3)', async () => {
     const { registry, deviceInbox } = await connectedDevice();
     const before = registries.getSequence('c');
     await open(localUrlOf(registry, 'sa', 'standAlone'));
     await waitFor(() => deviceInbox.length === 1);
-    assert.deepEqual(deviceInbox, [{ event: 'pairFormed', clientType: 'standAlone' }]);
-    assert.equal(registry.isPaired(), true);
-    assert.equal(registries.getSequence('c'), before + 1);
+    const sessionId = registry.getSession('sa')?.sessionId;
+    assert.ok(sessionId);
+    assert.deepEqual(deviceInbox, [{ event: 'sessionOpened', sessionId, clientType: 'standAlone' }]);
+    assert.equal(registries.getSequence('c'), before);
 });
 
-test('par: segundo stand-alone e segundo associado são recusados com deviceBusy (4001)', async () => {
+test('sessão: associado e stand-alone ao mesmo tempo, cada um com o seu sessionId; acima do limite, sessionLimitReached (4001)', async () => {
     const { registry, deviceInbox } = await connectedDevice();
-    await open(localUrlOf(registry, 'sa1', 'standAlone'));
-    for (const [clientId, clientType] of [['sa2', 'standAlone']]) {
-        const ws = await open(localUrlOf(registry, clientId, clientType));
-        const messages = inbox(ws);
-        assert.equal(await closeCode(ws), 4001);
-        assert.deepEqual(messages, [{ event: 'pairRefused', reason: 'deviceBusy' }]);
-    }
+    await open(localUrlOf(registry, 'sa', 'standAlone'));
+    await open(localUrlOf(registry, 'associated', 'associated'));
+    await waitFor(() => deviceInbox.length === 2);
+    const standAloneId = registry.getSession('sa')?.sessionId;
+    const associatedId = registry.getSession('associated')?.sessionId;
+    assert.ok(standAloneId && associatedId);
+    assert.notEqual(standAloneId, associatedId);
+    assert.deepEqual(deviceInbox, [
+        { event: 'sessionOpened', sessionId: standAloneId, clientType: 'standAlone' },
+        { event: 'sessionOpened', sessionId: associatedId, clientType: 'associated' },
+    ]);
 
-    const other = await connectedDevice();
-    await open(localUrlOf(other.registry, 'associated', 'associated'));
-    const ws = await open(localUrlOf(other.registry, 'associated-2', 'associated'));
-    const messages = inbox(ws);
-    assert.equal(await closeCode(ws), 4001);
-    assert.deepEqual(messages, [{ event: 'pairRefused', reason: 'deviceBusy' }]);
-    await waitFor(() => deviceInbox.length === 1);
-    assert.equal(other.deviceInbox.length, 1);
+    const refused = await open(localUrlOf(registry, 'sa2', 'standAlone'));
+    const messages = inbox(refused);
+    assert.equal(await closeCode(refused), 4001);
+    assert.deepEqual(messages, [{ event: 'sessionRefused', reason: 'sessionLimitReached' }]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(deviceInbox.length, 2);
+    assert.equal(registry.sessionCount(), 2);
 });
 
-test('par: dispositivo desconectado recusa com deviceUnavailable (4002)', async () => {
+test('sessão: dispositivo desconectado recusa com deviceUnavailable (4002)', async () => {
     const reg = await register();
     const registry = registries.getRegistryByHandle(reg.handle);
     const ws = await open(localUrlOf(registry, 'sa', 'standAlone'));
     const messages = inbox(ws);
     assert.equal(await closeCode(ws), 4002);
-    assert.deepEqual(messages, [{ event: 'pairRefused', reason: 'deviceUnavailable' }]);
-    assert.equal(registry.isPaired(), false);
+    assert.deepEqual(messages, [{ event: 'sessionRefused', reason: 'deviceUnavailable' }]);
+    assert.equal(registry.hasSessions(), false);
 });
 
-test('par: associado sobre stand-alone transfere o par, na ordem da Tabela C.86, sem evento', async () => {
+test('sessão: nova conexão do mesmo cliente substitui a anterior, com o mesmo sessionId, fora do limite e sem mensagem ao dispositivo', async () => {
     const { registry, deviceInbox } = await connectedDevice();
-    const standAlone = await open(localUrlOf(registry, 'sa', 'standAlone'));
-    const standAloneInbox = inbox(standAlone);
-    await waitFor(() => deviceInbox.length === 1);
-    const before = registries.getSequence('c');
-
-    const standAloneClosed = closeCode(standAlone);
-    await open(localUrlOf(registry, 'associated', 'associated'));
-    assert.equal(await standAloneClosed, 4003);
-    assert.deepEqual(standAloneInbox, [{ event: 'pairEnded', reason: 'preemptedByAssociated' }]);
-    await waitFor(() => deviceInbox.length === 3);
-    assert.deepEqual(deviceInbox.slice(1), [
-        { event: 'pairEnded', clientType: 'standAlone' },
-        { event: 'pairFormed', clientType: 'associated' },
-    ]);
-    assert.equal(registry.getPair()?.clientType, 'associated');
-    assert.equal(registries.getSequence('c'), before);
-});
-
-test('par: nova conexão do mesmo cliente substitui a anterior, sem mensagem ao dispositivo', async () => {
-    const { registry, deviceInbox } = await connectedDevice();
+    await open(localUrlOf(registry, 'other', 'associated'));
     const url = localUrlOf(registry, 'sa', 'standAlone');
     const first = await open(url);
-    await waitFor(() => deviceInbox.length === 1);
+    await waitFor(() => deviceInbox.length === 2);
+    const sessionId = registry.getSession('sa')?.sessionId;
     const firstClosed = closeCode(first);
     const second = await open(url);
     await firstClosed;
-    assert.equal(registry.getPair()?.ws !== undefined, true);
     await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.equal(deviceInbox.length, 1);
+    assert.equal(registry.getSession('sa')?.sessionId, sessionId);
+    assert.equal(deviceInbox.length, 2);
     assert.equal(second.readyState, WebSocket.OPEN);
 });
 
-test('par: nova conexão do dispositivo em par recebe pairFormed', async () => {
+test('sessão: nova conexão do dispositivo mantém as sessões, sem mensagem a ninguém', async () => {
     const reg = await register();
     const registry = registries.getRegistryByHandle(reg.handle);
     await open(reg.url);
     await waitFor(() => isConnected(reg.handle));
-    await open(localUrlOf(registry, 'associated', 'associated'));
-    await waitFor(() => registry.isPaired());
+    const client = await open(localUrlOf(registry, 'sa', 'standAlone'));
+    await waitFor(() => registry.hasSessions());
+    const sessionId = registry.getSession('sa')?.sessionId;
 
     const replacement = await open(reg.url);
-    const messages = inbox(replacement);
-    await waitFor(() => messages.length === 1);
-    assert.deepEqual(messages, [{ event: 'pairFormed', clientType: 'associated' }]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(inbox(replacement), []);
+    assert.deepEqual(inbox(client), []);
+    assert.equal(registry.getSession('sa')?.sessionId, sessionId);
+
+    client.send(JSON.stringify({ ping: 1 }));
+    await waitFor(() => inbox(replacement).length === 1);
+    assert.deepEqual(inbox(replacement), [{ sessionId, message: { ping: 1 } }]);
 });
 
-test('repasse: mensagens vão do cliente do par ao dispositivo e voltam (C.6.15.5)', async () => {
+test('envelope: a mensagem do cliente chega ao dispositivo com o sessionId; a do dispositivo volta sem envelope (Tabela C.X2)', async () => {
     const { registry, device, deviceInbox } = await connectedDevice();
     const client = await open(localUrlOf(registry, 'sa', 'standAlone'));
     await waitFor(() => deviceInbox.length === 1);
+    const sessionId = registry.getSession('sa')?.sessionId;
 
     client.send(JSON.stringify({ type: 'video', capabilities: [{ name: 'state' }] }));
     await waitFor(() => deviceInbox.length === 2);
-    assert.deepEqual(deviceInbox[1], { type: 'video', capabilities: [{ name: 'state' }] });
+    assert.deepEqual(deviceInbox[1], { sessionId, message: { type: 'video', capabilities: [{ name: 'state' }] } });
 
-    device.send(JSON.stringify({ type: 'video', capabilities: [{ name: 'state', value: 'idle' }] }));
+    device.send(JSON.stringify({ sessionId, message: { type: 'video', capabilities: [{ name: 'state', value: 'idle' }] } }));
     await waitFor(() => inbox(client).length === 1);
     assert.deepEqual(inbox(client)[0], { type: 'video', capabilities: [{ name: 'state', value: 'idle' }] });
 });
 
-test('repasse: o stand-alone preterido não chega mais ao dispositivo', async () => {
-    const { registry, deviceInbox } = await connectedDevice();
-    const standAlone = await open(localUrlOf(registry, 'sa', 'standAlone'));
-    await waitFor(() => deviceInbox.length === 1);
-    const preempted = closeCode(standAlone);
-    await open(localUrlOf(registry, 'associated', 'associated'));
-    await waitFor(() => deviceInbox.length === 3);
-    if (standAlone.readyState === WebSocket.OPEN) {
-        standAlone.send(JSON.stringify({ late: true }));
-    }
-    await preempted;
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    assert.equal(deviceInbox.length, 3);
+test('envelope: com sessionId vai só àquela sessão; sem ele, a todas; sessionId desconhecido e mensagem de controle não vão a ninguém', async () => {
+    const { registry, device, deviceInbox } = await connectedDevice();
+    const first = await open(localUrlOf(registry, 'sa', 'standAlone'));
+    const second = await open(localUrlOf(registry, 'associated', 'associated'));
+    await waitFor(() => deviceInbox.length === 2);
+    const firstId = registry.getSession('sa')?.sessionId;
+
+    device.send(JSON.stringify({ sessionId: firstId, message: 'só o primeiro' }));
+    device.send(JSON.stringify({ sessionId: 'inexistente', message: 'ninguém' }));
+    device.send(JSON.stringify({ event: 'closeSession', sessionId: 'inexistente' }));
+    device.send(JSON.stringify({ message: 'todos' }));
+    await waitFor(() => inbox(second).length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(inbox(first), ['só o primeiro', 'todos']);
+    assert.deepEqual(inbox(second), ['todos']);
 });
 
-test('fim do par: o cliente fecha; o dispositivo recebe pairEnded e o evento sobe (Figura C.8)', async () => {
+test('envelope: mensagem binária ou que não é JSON é descartada, do cliente e do dispositivo', async () => {
+    const { registry, device, deviceInbox } = await connectedDevice();
+    const client = await open(localUrlOf(registry, 'sa', 'standAlone'));
+    await waitFor(() => deviceInbox.length === 1);
+
+    client.send(Buffer.from([1, 2, 3]), { binary: true });
+    client.send('não é JSON');
+    device.send(Buffer.from([1, 2, 3]), { binary: true });
+    device.send('não é JSON');
+    device.send(JSON.stringify(['não é objeto']));
+    device.send(JSON.stringify({ sessionId: 7, message: 'sessionId não é texto' }));
+    device.send(JSON.stringify({ semMessage: true }));
+    client.send(JSON.stringify({ last: true }));
+    await waitFor(() => deviceInbox.length === 2);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(deviceInbox[1], { sessionId: registry.getSession('sa')?.sessionId, message: { last: true } });
+    assert.deepEqual(inbox(client), []);
+});
+
+test('fim da sessão: o cliente fecha; o dispositivo recebe sessionClosed, sem evento; a volta forma sessão nova', async () => {
     const { registry, deviceInbox } = await connectedDevice();
     const client = await open(localUrlOf(registry, 'sa', 'standAlone'));
     await waitFor(() => deviceInbox.length === 1);
+    const sessionId = registry.getSession('sa')?.sessionId;
     const before = registries.getSequence('c');
 
     client.close();
     await waitFor(() => deviceInbox.length === 2);
-    assert.deepEqual(deviceInbox[1], { event: 'pairEnded', clientType: 'standAlone' });
-    assert.equal(registry.isPaired(), false);
-    assert.equal(registries.getSequence('c'), before + 1);
+    assert.deepEqual(deviceInbox[1], { event: 'sessionClosed', sessionId, clientType: 'standAlone' });
+    assert.equal(registry.hasSessions(), false);
+    assert.equal(registries.getSequence('c'), before);
 
     const again = await open(localUrlOf(registry, 'sa', 'standAlone'));
     await waitFor(() => deviceInbox.length === 3);
     assert.equal(again.readyState, WebSocket.OPEN);
+    assert.notEqual(registry.getSession('sa')?.sessionId, sessionId);
 });
 
-test('fim do par: o dispositivo cai; o cliente recebe pairEnded/deviceUnavailable (4002), um só evento', async () => {
+test('suspensão: a queda suspende as sessões; o cliente é avisado e o que ele manda é descartado; um só evento', async () => {
     const { registry, device, deviceInbox } = await connectedDevice();
     const client = await open(localUrlOf(registry, 'sa', 'standAlone'));
     await waitFor(() => deviceInbox.length === 1);
     const before = registries.getSequence('c');
 
+    device.close();
+    await waitFor(() => inbox(client).length === 1);
+    assert.deepEqual(inbox(client), [{ event: 'sessionSuspended' }]);
+    assert.equal(client.readyState, WebSocket.OPEN);
+    assert.equal(registry.getSession('sa')?.state, 'suspended');
+    assert.equal(registries.getSequence('c'), before + 1);
+
+    client.send(JSON.stringify({ perdida: true }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(deviceInbox.length, 1);
+});
+
+test('suspensão: a volta dentro do prazo retoma com o mesmo sessionId; o dispositivo recebe sessionResumed antes de tudo', async () => {
+    const { handle, registry, device, deviceInbox } = await connectedDevice();
+    const client = await open(localUrlOf(registry, 'sa', 'standAlone'));
+    await waitFor(() => deviceInbox.length === 1);
+    const sessionId = registry.getSession('sa')?.sessionId;
+
+    device.close();
+    await waitFor(() => inbox(client).length === 1);
+    const back = await open(reconnectUrl(handle));
+    await waitFor(() => inbox(client).length === 2);
+    assert.deepEqual(inbox(back), [{ event: 'sessionResumed', sessionId, clientType: 'standAlone' }]);
+    assert.deepEqual(inbox(client)[1], { event: 'sessionResumed' });
+    assert.equal(registry.getSession('sa')?.state, 'active');
+
+    client.send(JSON.stringify({ depois: true }));
+    await waitFor(() => inbox(back).length === 2);
+    assert.deepEqual(inbox(back)[1], { sessionId, message: { depois: true } });
+
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(client.readyState, WebSocket.OPEN, 'o prazo foi cancelado na volta');
+});
+
+test('suspensão: vencido o prazo, o cliente recebe sessionEnded (4002) e o dispositivo, na volta, sessionClosed', async () => {
+    const { handle, registry, device, deviceInbox } = await connectedDevice();
+    const client = await open(localUrlOf(registry, 'sa', 'standAlone'));
+    await waitFor(() => deviceInbox.length === 1);
+    const sessionId = registry.getSession('sa')?.sessionId;
+
     const clientClosed = closeCode(client);
     device.close();
     assert.equal(await clientClosed, 4002);
-    assert.deepEqual(inbox(client), [{ event: 'pairEnded', reason: 'deviceUnavailable' }]);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.equal(registry.isPaired(), false);
-    assert.equal(registries.getSequence('c'), before + 1);
+    assert.deepEqual(inbox(client), [{ event: 'sessionSuspended' }, { event: 'sessionEnded', reason: 'deviceUnavailable' }]);
+    assert.equal(registry.hasSessions(), false);
+
+    const back = await open(reconnectUrl(handle));
+    await waitFor(() => inbox(back).length === 1);
+    assert.deepEqual(inbox(back), [{ event: 'sessionClosed', sessionId, clientType: 'standAlone' }]);
 });
 
-test('fim do par: o DELETE do registro avisa o cliente com deviceUnavailable (4002)', async () => {
-    const { handle, registry, deviceInbox } = await connectedDevice();
+test('suspensão: o cliente que fecha durante a suspensão vira sessionClosed na volta, depois dos sessionResumed', async () => {
+    const { handle, registry, device, deviceInbox } = await connectedDevice();
+    const leaving = await open(localUrlOf(registry, 'sa', 'standAlone'));
+    const staying = await open(localUrlOf(registry, 'associated', 'associated'));
+    await waitFor(() => deviceInbox.length === 2);
+    const leavingId = registry.getSession('sa')?.sessionId;
+    const stayingId = registry.getSession('associated')?.sessionId;
+
+    device.close();
+    await waitFor(() => inbox(leaving).length === 1);
+    leaving.close();
+    await waitFor(() => registry.sessionCount() === 1);
+
+    const back = await open(reconnectUrl(handle));
+    await waitFor(() => inbox(back).length === 2);
+    assert.deepEqual(inbox(back), [
+        { event: 'sessionResumed', sessionId: stayingId, clientType: 'associated' },
+        { event: 'sessionClosed', sessionId: leavingId, clientType: 'standAlone' },
+    ]);
+    await waitFor(() => inbox(staying).length === 2);
+});
+
+test('suspensão: o cliente que reconecta recebe sessionSuspended; a sessão suspensa conta no limite; cliente novo é recusado', async () => {
+    const { handle, registry, device, deviceInbox } = await connectedDevice();
+    await open(localUrlOf(registry, 'sa', 'standAlone'));
+    const url = localUrlOf(registry, 'associated', 'associated');
+    await open(url);
+    await waitFor(() => deviceInbox.length === 2);
+    const sessionId = registry.getSession('associated')?.sessionId;
+
+    device.close();
+    await waitFor(() => registry.getSession('associated')?.state === 'suspended');
+    const again = await open(url);
+    await waitFor(() => inbox(again).length === 1);
+    assert.deepEqual(inbox(again), [{ event: 'sessionSuspended' }]);
+    assert.equal(registry.getSession('associated')?.sessionId, sessionId);
+
+    const newcomer = await open(localUrlOf(registry, 'sa2', 'standAlone'));
+    assert.equal(await closeCode(newcomer), 4002);
+    assert.deepEqual(inbox(newcomer), [{ event: 'sessionRefused', reason: 'deviceUnavailable' }]);
+
+    await open(reconnectUrl(handle));
+    await waitFor(() => inbox(again).length === 2);
+    const full = await open(localUrlOf(registry, 'sa2', 'standAlone'));
+    assert.equal(await closeCode(full), 4001);
+    assert.deepEqual(inbox(full), [{ event: 'sessionRefused', reason: 'sessionLimitReached' }]);
+});
+
+test('suspensão: o DELETE do registro encerra as sessões suspensas com deviceUnavailable (4002)', async () => {
+    const { handle, registry, device, deviceInbox } = await connectedDevice();
     const client = await open(localUrlOf(registry, 'sa', 'standAlone'));
     await waitFor(() => deviceInbox.length === 1);
+    device.close();
+    await waitFor(() => inbox(client).length === 1);
+
     const clientClosed = closeCode(client);
+    assert.equal((await call('DELETE', v100(`/${handle}`))).status, 200);
+    assert.equal(await clientClosed, 4002);
+    assert.deepEqual(inbox(client), [{ event: 'sessionSuspended' }, { event: 'sessionEnded', reason: 'deviceUnavailable' }]);
+});
+
+test('fim da sessão: o DELETE do registro avisa o cliente com deviceUnavailable (4002) e o dispositivo com sessionClosed antes de fechar', async () => {
+    const { handle, registry, device, deviceInbox } = await connectedDevice();
+    const client = await open(localUrlOf(registry, 'sa', 'standAlone'));
+    await waitFor(() => deviceInbox.length === 1);
+    const sessionId = registry.getSession('sa')?.sessionId;
+    const clientClosed = closeCode(client);
+    const deviceClosed = closeCode(device);
     await call('DELETE', v100(`/${handle}`));
     assert.equal(await clientClosed, 4002);
-    assert.deepEqual(inbox(client), [{ event: 'pairEnded', reason: 'deviceUnavailable' }]);
+    assert.deepEqual(inbox(client), [{ event: 'sessionEnded', reason: 'deviceUnavailable' }]);
+    await deviceClosed;
+    assert.deepEqual(deviceInbox[1], { event: 'sessionClosed', sessionId, clientType: 'standAlone' });
+});
+
+test('closeSession: o cliente recebe sessionEnded/closedByDevice (4004), depois o dispositivo sessionClosed; sem block, o cliente volta', async () => {
+    const { registry, device, deviceInbox } = await connectedDevice();
+    const url = localUrlOf(registry, 'sa', 'standAlone');
+    const client = await open(url);
+    await waitFor(() => deviceInbox.length === 1);
+    const sessionId = registry.getSession('sa')?.sessionId;
+
+    const clientClosed = closeCode(client);
+    device.send(JSON.stringify({ event: 'closeSession', sessionId }));
+    assert.equal(await clientClosed, 4004);
+    assert.deepEqual(inbox(client), [{ event: 'sessionEnded', reason: 'closedByDevice' }]);
+    await waitFor(() => deviceInbox.length === 2);
+    assert.deepEqual(deviceInbox[1], { event: 'sessionClosed', sessionId, clientType: 'standAlone' });
+
+    const again = await open(url);
+    await waitFor(() => deviceInbox.length === 3);
+    assert.equal(again.readyState, WebSocket.OPEN);
+});
+
+test('closeSession com block: o cliente é recusado com refusedByDevice (4003) enquanto o registro existir; os outros não', async () => {
+    const { registry, device, deviceInbox } = await connectedDevice();
+    const url = localUrlOf(registry, 'sa', 'standAlone');
+    const client = await open(url);
+    await waitFor(() => deviceInbox.length === 1);
+    const sessionId = registry.getSession('sa')?.sessionId;
+
+    const clientClosed = closeCode(client);
+    device.send(JSON.stringify({ event: 'closeSession', sessionId, block: true }));
+    assert.equal(await clientClosed, 4004);
+    assert.deepEqual(inbox(client), [{ event: 'sessionEnded', reason: 'closedByDevice' }]);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const refused = await open(url);
+        assert.equal(await closeCode(refused), 4003);
+        assert.deepEqual(inbox(refused), [{ event: 'sessionRefused', reason: 'refusedByDevice' }]);
+    }
+    const other = await open(localUrlOf(registry, 'associated', 'associated'));
+    await waitFor(() => deviceInbox.length === 3);
+    assert.equal(other.readyState, WebSocket.OPEN);
+    assert.equal(deviceInbox.length, 3, 'a recusa não gera mensagem ao dispositivo');
+});
+
+test('closeSession: sessionId desconhecido, block que não é booleano e evento de controle desconhecido são descartados', async () => {
+    const { registry, device, deviceInbox } = await connectedDevice();
+    const client = await open(localUrlOf(registry, 'sa', 'standAlone'));
+    await waitFor(() => deviceInbox.length === 1);
+    const sessionId = registry.getSession('sa')?.sessionId;
+
+    device.send(JSON.stringify({ event: 'closeSession', sessionId: 'inexistente' }));
+    device.send(JSON.stringify({ event: 'closeSession', sessionId, block: 'sim' }));
+    device.send(JSON.stringify({ event: 'closeSession' }));
+    device.send(JSON.stringify({ event: 'outroEvento', sessionId }));
+    device.send(JSON.stringify({ sessionId, message: 'ainda aberta' }));
+    await waitFor(() => inbox(client).length === 1);
+    assert.deepEqual(inbox(client), ['ainda aberta']);
+    assert.equal(registry.getSession('sa')?.sessionId, sessionId);
+    assert.equal(deviceInbox.length, 1);
+});
+
+test('troca de classe: as sessões terminam, deviceId novo, pontos de entrada locais e bloqueios caem, eventos nas duas classes', async () => {
+    const events = await listen();
+    const { handle, registry, device, deviceInbox } = await connectedDevice();
+    const oldDeviceId = registry.deviceId;
+    const blockedUrl = localUrlOf(registry, 'blocked', 'standAlone');
+    const blockedWs = await open(blockedUrl);
+    await waitFor(() => deviceInbox.length === 1);
+    const blockedClosed = closeCode(blockedWs);
+    device.send(JSON.stringify({ event: 'closeSession', sessionId: registry.getSession('blocked')?.sessionId, block: true }));
+    await blockedClosed;
+
+    const client = await open(localUrlOf(registry, 'sa', 'standAlone'));
+    await waitFor(() => deviceInbox.length === 3);
+    const sessionId = registry.getSession('sa')?.sessionId;
+    const oldUrl = localUrlOf(registry, 'sa', 'standAlone');
+    const clientClosed = closeCode(client);
+    const before = deviceInbox.length;
+
+    const updated = await call('POST', v100(`/${handle}`), { deviceClass: 'nova', supportedTypes: ['t'] });
+    assert.equal(updated.status, 200, JSON.stringify(updated.json));
+    assert.equal(await clientClosed, 4002);
+    assert.deepEqual(inbox(client), [{ event: 'sessionEnded', reason: 'deviceUnavailable' }]);
+    await waitFor(() => deviceInbox.length === before + 1);
+    assert.deepEqual(deviceInbox[before], { event: 'sessionClosed', sessionId, clientType: 'standAlone' });
+    assert.equal(device.readyState, WebSocket.OPEN);
+
+    assert.notEqual(registry.deviceId, oldDeviceId);
+    assert.equal(await connect(oldUrl), 404, 'ponto de entrada local da classe antiga removido');
+    const unblocked = await open(localUrlOf(registry, 'blocked', 'standAlone'));
+    await waitFor(() => registry.getSession('blocked') !== undefined);
+    assert.equal(unblocked.readyState, WebSocket.OPEN, 'o bloqueio caiu');
+
+    const changes = events.filter((e) => (e as { deviceId?: string }).deviceId !== undefined).slice(-2);
+    assert.deepEqual(changes.map((e) => {
+        const { eventType, classId, deviceId } = e as { eventType: string; classId: string; deviceId: string };
+        return { eventType, classId, deviceId };
+    }), [
+        { eventType: 'unavailable', classId: 'c', deviceId: oldDeviceId },
+        { eventType: 'available', classId: 'nova', deviceId: registry.deviceId },
+    ]);
+});
+
+test('troca de classe com o dispositivo fora: as sessões suspensas terminam e, na volta, o dispositivo recebe sessionClosed', async () => {
+    const { handle, registry, device, deviceInbox } = await connectedDevice();
+    const client = await open(localUrlOf(registry, 'sa', 'standAlone'));
+    await waitFor(() => deviceInbox.length === 1);
+    const sessionId = registry.getSession('sa')?.sessionId;
+    device.close();
+    await waitFor(() => inbox(client).length === 1);
+
+    const clientClosed = closeCode(client);
+    assert.equal((await call('POST', v100(`/${handle}`), { deviceClass: 'outra', supportedTypes: [] })).status, 200);
+    assert.equal(await clientClosed, 4002);
+    assert.deepEqual(inbox(client), [{ event: 'sessionSuspended' }, { event: 'sessionEnded', reason: 'deviceUnavailable' }]);
+
+    const back = await open(reconnectUrl(handle));
+    await waitFor(() => inbox(back).length === 1);
+    assert.deepEqual(inbox(back), [{ event: 'sessionClosed', sessionId, clientType: 'standAlone' }]);
+});
+
+test('bloqueado pelo dispositivo e liberado pela C.4.4: o ponto de entrada local deixa de existir', async () => {
+    const { registry, device, deviceInbox } = await connectedDevice();
+    const url = localUrlOf(registry, 'cliente-1', 'standAlone');
+    const client = await open(url);
+    await waitFor(() => deviceInbox.length === 1);
+    const clientClosed = closeCode(client);
+    device.send(JSON.stringify({ event: 'closeSession', sessionId: registry.getSession('cliente-1')?.sessionId, block: true }));
+    await clientClosed;
+
+    await mqtt.deliver('aop/access-panel/client-blocked', 'cliente-1');
+    assert.equal(await connect(url), 404);
 });
 
 test('listagem: classe sem dispositivo disponível responde só o sequence (Tabela C.80)', async () => {
@@ -487,7 +744,7 @@ test('listagem: url local estável por cliente, distinta entre clientes, ws:// n
     assert.notEqual(new URL(first).port, new URL(reg.url).port);
 });
 
-test('listagem: paired fica true com o par formado pela url listada', async () => {
+test('listagem: paired fica true com a sessão formada pela url listada', async () => {
     const reg = await registerIn('lista-c');
     await open(reg.url);
     await waitFor(() => isConnected(reg.handle));
@@ -495,14 +752,14 @@ test('listagem: paired fica true com o par formado pela url listada', async () =
     const url = (await list('lista-c', ASSOCIATED)).json.devices[0].url;
     await open(url);
     const registry = registries.getRegistryByHandle(reg.handle);
-    await waitFor(() => registry.isPaired());
+    await waitFor(() => registry.hasSessions());
 
     const r = await list('lista-c', STAND_ALONE);
     assert.equal(r.json.devices[0].paired, true);
     assert.equal(r.json.sequence, registries.getSequence('lista-c'));
 });
 
-test('eventos remote-device: available, pairFormed, pairEnded e unavailable, em ordem (C.6.15.6)', async () => {
+test('eventos remote-device: available e unavailable, em ordem; a sessão não gera evento (C.6.15.6)', async () => {
     const events = await listen();
     const reg = await registerIn('eventos-a');
     const device = await open(reg.url);
@@ -511,23 +768,22 @@ test('eventos remote-device: available, pairFormed, pairEnded e unavailable, em 
     const deviceId = listed.devices[0].deviceId;
 
     const client = await open(listed.devices[0].url);
-    await waitFor(() => events.length === 2);
+    const registry = registries.getRegistryByHandle(reg.handle);
+    await waitFor(() => registry.hasSessions());
     client.close();
-    await waitFor(() => events.length === 3);
+    await waitFor(() => !registry.hasSessions());
     device.close();
-    await waitFor(() => events.length === 4);
+    await waitFor(() => events.length === 2);
 
     const first = listed.sequence;
     assert.deepEqual(events, [
         { eventType: 'available', classId: 'eventos-a', deviceId, sequence: first },
-        { eventType: 'pairFormed', classId: 'eventos-a', deviceId, sequence: first + 1 },
-        { eventType: 'pairEnded', classId: 'eventos-a', deviceId, sequence: first + 2 },
-        { eventType: 'unavailable', classId: 'eventos-a', deviceId, sequence: first + 3 },
+        { eventType: 'unavailable', classId: 'eventos-a', deviceId, sequence: first + 1 },
     ]);
-    assert.equal(registries.getSequence('eventos-a'), first + 3);
+    assert.equal(registries.getSequence('eventos-a'), first + 1);
 });
 
-test('eventos remote-device: filtro classId; recusa e transferência não geram evento', async () => {
+test('eventos remote-device: filtro classId; sessão e recusa não geram evento', async () => {
     const filtered = await listen('?classId=eventos-b');
     const elsewhere = await listen('?classId=outra');
     const reg = await registerIn('eventos-b');
@@ -536,19 +792,17 @@ test('eventos remote-device: filtro classId; recusa e transferência não geram 
     const registry = registries.getRegistryByHandle(reg.handle);
 
     await open(localUrlOf(registry, 'sa1', 'standAlone'));
-    await waitFor(() => filtered.length === 2);
-    const refused = await open(localUrlOf(registry, 'sa2', 'standAlone'));
+    await open(localUrlOf(registry, 'sa2', 'standAlone'));
+    await waitFor(() => registry.sessionCount() === 2);
+    const refused = await open(localUrlOf(registry, 'sa3', 'standAlone'));
     await closeCode(refused);
-    const preempted = await open(localUrlOf(registry, 'sa1', 'standAlone'));
-    await open(localUrlOf(registry, 'associated', 'associated'));
-    await closeCode(preempted);
     await new Promise((resolve) => setTimeout(resolve, 30));
 
-    assert.deepEqual(filtered.map((e) => (e as { eventType?: string }).eventType), ['available', 'pairFormed']);
+    assert.deepEqual(filtered.map((e) => (e as { eventType?: string }).eventType), ['available']);
     assert.equal(elsewhere.length, 0);
 });
 
-test('projeção no Redis: registro, conexão, par, queda e cancelamento, sem o token do ponto de entrada', async () => {
+test('projeção no Redis: registro, conexão, sessão, queda e cancelamento, sem o token do ponto de entrada', async () => {
     const { handle, registry, device } = await connectedDevice();
     await waitFor(() => projected(handle)?.state === 'connected');
     assert.deepEqual(projected(handle), {
@@ -566,7 +820,7 @@ test('projeção no Redis: registro, conexão, par, queda e cancelamento, sem o 
 
     device.close();
     await waitFor(() => projected(handle)?.state === 'registered');
-    assert.equal(projected(handle)?.paired, 'false');
+    assert.equal(projected(handle)?.paired, 'true');
     assert.equal(projected(handle)?.disconnectedAt, String(registry.getDisconnectedAt()));
 
     const updated = await call('POST', v100(`/${handle}`), { deviceClass: 'd', supportedTypes: [] });
@@ -608,7 +862,7 @@ test('associado: identidade da aplicacao em execucao; sem aplicacao, 107', async
     assert.equal((await list('ciclo-a', ASSOCIATED)).status, 200);
 });
 
-test('fim da aplicacao associada (C.4.4): par encerrado com deviceUnavailable, pontos de entrada locais e ouvintes removidos', async () => {
+test('fim da aplicacao associada (C.4.4): sessão encerrada sem mensagem ao cliente e com sessionClosed ao dispositivo; pontos de entrada locais e ouvintes removidos', async () => {
     const reg = await registerIn('ciclo-b');
     const device = await open(reg.url);
     const deviceInbox = inbox(device);
@@ -617,17 +871,17 @@ test('fim da aplicacao associada (C.4.4): par encerrado com deviceUnavailable, p
     const client = await open(url);
     const clientInbox = inbox(client);
     const registry = registries.getRegistryByHandle(reg.handle);
-    await waitFor(() => registry.isPaired());
+    await waitFor(() => registry.hasSessions());
 
     const res = await fetch(`${base}/v100.0/tv3/notifications/remote-device`, { headers: ASSOCIATED });
     const listener = await res.json();
     const listenerWs = await open(listener.url);
 
     await endApplication(APP_A);
-    assert.equal(registry.isPaired(), false);
-    assert.equal(await closeCode(client), 4002);
-    assert.deepEqual(clientInbox.at(-1), { event: 'pairEnded', reason: 'deviceUnavailable' });
-    await waitFor(() => deviceInbox.some((m) => (m as { event?: string }).event === 'pairEnded'));
+    assert.equal(registry.hasSessions(), false);
+    await closeCode(client);
+    assert.deepEqual(clientInbox, []);
+    await waitFor(() => deviceInbox.some((m) => (m as { event?: string }).event === 'sessionClosed'));
     assert.equal(await connect(url), 404, 'ponto de entrada local removido');
     await closeCode(listenerWs);
     assert.equal(await connect(listener.url), 404, 'ouvinte removido');
@@ -649,16 +903,17 @@ test('registro (C.6.15.2): sem identidade do cliente, 107; com ela, guardada em 
     await waitFor(() => projected(reg.handle)?.registeredBy === 'dispositivo-1');
 });
 
-test('bloqueio do cliente (C.4.2.2, C.4.4): registros que ele fez removidos; par, pontos de entrada locais e ouvintes do bloqueado liberados', async () => {
+test('bloqueio do cliente (C.4.2.2, C.4.4): registros que ele fez removidos; sessões, pontos de entrada locais e ouvintes do bloqueado liberados', async () => {
     const { handle, registry, deviceInbox } = await connectedDevice();
     const url = localUrlOf(registry, 'cliente-1', 'standAlone');
     const client = await open(url);
-    await waitFor(() => registry.isPaired());
+    await waitFor(() => registry.hasSessions());
 
     await mqtt.deliver('aop/access-panel/client-blocked', 'cliente-1');
-    assert.equal(registry.isPaired(), false);
-    assert.equal(await closeCode(client), 4002);
-    await waitFor(() => deviceInbox.some((m) => (m as { event?: string }).event === 'pairEnded'));
+    assert.equal(registry.hasSessions(), false);
+    await closeCode(client);
+    assert.deepEqual(inbox(client), []);
+    await waitFor(() => deviceInbox.some((m) => (m as { event?: string }).event === 'sessionClosed'));
     assert.equal(await connect(url), 404, 'ponto de entrada local do bloqueado removido');
     assert.ok(registries.getRegistryByHandle(handle), 'o registro de outro cliente continua');
 
@@ -807,6 +1062,14 @@ async function connectedDevice(): Promise<{ handle: string; registry: Registry; 
     assert.ok(registry, `registry of ${reg.handle}`);
     return { handle: reg.handle, registry, device, deviceInbox };
 }
+
+// URL of the entry point of the device of the handle, for it to connect
+// again
+const reconnectUrl = (handle: string) => {
+    const registry = registries.getRegistryByHandle(handle);
+    assert.ok(registry, `registry of ${handle}`);
+    return entryPointUrl(registry.token);
+};
 
 const localUrlOf = (registry: Registry, clientId: string, clientType: string) =>
     localEntryPointUrl(registries.addLocalEntryPoint(registry, clientId, clientType));

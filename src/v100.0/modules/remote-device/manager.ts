@@ -1,15 +1,18 @@
 import { generateToken } from '../../util/token';
 import { ClientType } from '../../util/client';
 import { RawData, WebSocket } from 'ws';
+import { positiveIntFromEnv } from '../../../util';
+import logger from '../../../logger';
 import {
-    CLOSE_DEVICE_BUSY, CLOSE_DEVICE_UNAVAILABLE, CLOSE_PREEMPTED, sendAndClose,
+    CLOSE_CLOSED_BY_DEVICE, CLOSE_DEVICE_UNAVAILABLE, CLOSE_REFUSED_BY_DEVICE, CLOSE_SESSION_LIMIT_REACHED,
+    CloseSession, parseDeviceMessage, parseJson, sendAndClose, SessionStateNotice,
 } from './messages';
 import { onAssociatedEnded } from '../../../modules/associated-app';
 import { onClientBlocked } from '../../../modules/client-revocation';
 import { listeners } from '../notifications/listeners';
 import { relayFromDevice } from '../../../modules/sensory-effect-relay';
 import { API_VERSION, projectRegistry } from './projection';
-import Registry from './registry';
+import Registry, { Session } from './registry';
 
 // Entry point identified by a token in the URL path: the one of the device
 // (C.6.15.2) or the local one of a local client for the device (C.6.15.5)
@@ -21,12 +24,10 @@ export type LocalEntryPoint = Extract<EntryPoint, { kind: 'local' }>;
 
 export enum EventType {
     AVAILABLE = 'available',
-    UNAVAILABLE = 'unavailable',
-    PAIR_FORMED = 'pairFormed',
-    PAIR_ENDED = 'pairEnded'
+    UNAVAILABLE = 'unavailable'
 };
 
-// C.6.15.6, Table C.87
+// C.6.15.6, Table C.X5
 export const REMOTE_DEVICE_EVENT_CLASS = 'remote-device';
 
 export type RemoteDeviceEvent = {
@@ -35,6 +36,12 @@ export type RemoteDeviceEvent = {
     deviceId: string;
     sequence: number;
 };
+
+// C.6.15.5: limit of simultaneous communication sessions of a device
+const MAX_SESSIONS_PER_DEVICE = positiveIntFromEnv('MAX_SESSIONS_PER_DEVICE');
+
+// C.6.15.5: duration of the suspension of the sessions of a device
+const SESSION_SUSPENSION_MS = positiveIntFromEnv('SESSION_SUSPENSION_MS');
 
 listeners.defineEventClass(REMOTE_DEVICE_EVENT_CLASS);
 
@@ -59,31 +66,27 @@ class RegistryManager {
         if (!registry) {
             return false;
         }
-        const classChanged = registry.getDeviceClass() !== deviceClass;
-        if (classChanged && registry.isConnected()) {
-            this.endPairByUnavailability(registry);
-            this.notify(EventType.UNAVAILABLE, registry);
+        if (registry.getDeviceClass() === deviceClass) {
+            registry.updateSupportedTypes(supportedTypes);
+            this.project(handle);
+            return true;
         }
-        this.removeFromClass(registry);
-        registry.update(deviceClass, supportedTypes);
-        this.addToClass(registry);
-        if (classChanged && registry.isConnected()) {
-            this.notify(EventType.AVAILABLE, registry);
-        }
+        this.changeClass(registry, deviceClass, supportedTypes);
         this.project(handle);
         return true;
     }
 
     // Removes the registry and its entry points, device and local, from every
-    // map and closes the connection of the device. Returns false if there is
-    // no registry with the handle
+    // map, ends its sessions, active or suspended, and closes the connection
+    // of the device. Returns false if there is no registry with the handle
     public removeRegistry(handle: string): boolean {
         const registry = this.registryByHandle.get(handle);
         if (!registry) {
             return false;
         }
+        registry.cancelSuspension();
+        this.endSessionsByUnavailability(registry);
         if (registry.isConnected()) {
-            this.endPairByUnavailability(registry);
             this.notify(EventType.UNAVAILABLE, registry);
         }
         this.registryByHandle.delete(handle);
@@ -97,109 +100,144 @@ class RegistryManager {
         return true;
     }
 
-    // Figure C.7: the device connects to its entry point; a connection that
-    // replaces another keeps the device available
+    // Figure C.X1: the device connects to its entry point and its suspended
+    // sessions are resumed; a connection that replaces another keeps the
+    // device available and its sessions as they are
     public connect(registry: Registry, ws: WebSocket): void {
         const becameAvailable = registry.connect(ws);
         if (becameAvailable) {
+            this.resumeSessions(registry);
             this.notify(EventType.AVAILABLE, registry);
             this.project(registry.handle);
-            return;
-        }
-        // Table C.86: the new connection of a device in a pair is told so
-        const pair = registry.getPair();
-        if (pair) {
-            registry.notifyDevice({ event: 'pairFormed', clientType: pair.clientType });
         }
     }
 
-    // Figure C.8: decides the connection of a local client to its local entry
-    // point: refuses it, forms the pair, replaces the connection of the same
-    // client or transfers the pair to the associated client. Synchronous: no
-    // await between the decision and the change of the pair
+    // C.6.15.5: decides the connection of a local client to its local entry
+    // point: replaces the connection of the session of the client, active or
+    // suspended, refuses it or forms the session. Synchronous: no await
+    // between the decision and the change of the sessions
     public connectClient(entryPoint: LocalEntryPoint, ws: WebSocket): void {
         const { registry, clientId, clientType } = entryPoint;
-        const pair = registry.getPair();
+
+        const session = registry.getSession(clientId);
+        if (session) {
+            const previous = session.ws;
+            session.ws = ws;
+            previous.close();
+            if (session.state === 'suspended') {
+                sendToClient(session, { event: 'sessionSuspended' });
+            }
+            return;
+        }
+
+        if (registry.isBlocked(clientId)) {
+            sendAndClose(ws, { event: 'sessionRefused', reason: 'refusedByDevice' }, CLOSE_REFUSED_BY_DEVICE);
+            return;
+        }
 
         if (!registry.isConnected()) {
-            sendAndClose(ws, { event: 'pairRefused', reason: 'deviceUnavailable' }, CLOSE_DEVICE_UNAVAILABLE);
+            sendAndClose(ws, { event: 'sessionRefused', reason: 'deviceUnavailable' }, CLOSE_DEVICE_UNAVAILABLE);
             return;
         }
 
-        if (!pair) {
-            registry.setPair({ ws, clientId, clientType });
-            this.notify(EventType.PAIR_FORMED, registry);
-            registry.notifyDevice({ event: 'pairFormed', clientType });
-            this.project(registry.handle);
+        if (registry.sessionCount() >= MAX_SESSIONS_PER_DEVICE) {
+            sendAndClose(ws, { event: 'sessionRefused', reason: 'sessionLimitReached' }, CLOSE_SESSION_LIMIT_REACHED);
             return;
         }
 
-        if (pair.clientId === clientId) {
-            registry.setPair({ ws, clientId, clientType });
-            pair.ws.close();
-            return;
-        }
-
-        // The pair changes before the messages, so that what the stand-alone
-        // client still sends is not forwarded; the transfer has no event
-        if (pair.clientType === 'standAlone' && clientType === 'associated') {
-            registry.setPair({ ws, clientId, clientType });
-            sendAndClose(pair.ws, { event: 'pairEnded', reason: 'preemptedByAssociated' }, CLOSE_PREEMPTED);
-            registry.notifyDevice({ event: 'pairEnded', clientType: 'standAlone' });
-            registry.notifyDevice({ event: 'pairFormed', clientType: 'associated' });
-            return;
-        }
-
-        sendAndClose(ws, { event: 'pairRefused', reason: 'deviceBusy' }, CLOSE_DEVICE_BUSY);
+        const opened = registry.addSession(ws, clientId, clientType);
+        registry.notifyDevice({ event: 'sessionOpened', sessionId: opened.sessionId, clientType });
+        this.project(registry.handle);
     }
 
-    // Figure C.7: the connection of the device closed. Ignores a replaced
-    // connection and a removed registry, whose event removeRegistry emitted
+    // Figure C.X1: the connection of the device was lost and its sessions
+    // are suspended. Ignores a replaced connection and a removed registry,
+    // whose event removeRegistry emitted
     public disconnect(registry: Registry, ws: WebSocket): void {
         const wasCurrent = registry.disconnect(ws);
         const isRegistered = this.registryByHandle.get(registry.handle) === registry;
         if (wasCurrent && isRegistered) {
-            this.endPairByUnavailability(registry);
+            this.suspendSessions(registry);
             this.notify(EventType.UNAVAILABLE, registry);
             this.project(registry.handle);
         }
     }
 
-    // Figure C.8: the connection of a local client closed. Ends the pair if
-    // the socket is the one of the pair; a refused, replaced or preempted
-    // socket is ignored
+    // C.6.15.1: the connection of a local client closed. Ends its session if
+    // the socket is the one of the session; a refused or replaced socket is
+    // ignored
     public disconnectClient(registry: Registry, ws: WebSocket): void {
-        const pair = registry.getPair();
-        if (pair?.ws !== ws) {
+        const session = registry.getSessionByConnection(ws);
+        if (!session) {
             return;
         }
-        registry.setPair(undefined);
-        this.notify(EventType.PAIR_ENDED, registry);
-        registry.notifyDevice({ event: 'pairEnded', clientType: pair.clientType });
-        this.project(registry.handle);
+        this.closeSession(registry, session);
     }
 
-    // C.6.15.5: forwards a message of the device to the local client in the
-    // pair and, for the sensory-effect class, a text one to the sensory
-    // effect relay; a message of a replaced connection of the device is
-    // dropped
+    // C.6.15.4, Table C.X2: forwards a message of the device, without the
+    // envelope, to the local client of the session in "sessionId" or, without
+    // it, to the local clients of every session. A binary message, one that
+    // is not JSON, one that is not an envelope and one with an unknown
+    // "sessionId" are discarded; the control message of Table C.X4 is
+    // handled and not forwarded. For the
+    // sensory-effect class, a text message also goes to the sensory effect
+    // relay. A message of a replaced connection of the device is dropped
     public forwardFromDevice(registry: Registry, ws: WebSocket, data: RawData, isBinary: boolean): void {
         if (!registry.isDeviceConnection(ws)) {
             return;
         }
-        if (!isBinary) {
-            relayFromDevice(API_VERSION, registry.handle, data.toString());
-        }
-        registry.getPair()?.ws.send(data, { binary: isBinary });
-    }
-
-    // C.6.15.5: forwards a message of a local client to the device, only if
-    // the client is the one in the pair
-    public forwardFromClient(registry: Registry, ws: WebSocket, data: RawData, isBinary: boolean): void {
-        if (registry.getPair()?.ws !== ws) {
+        if (isBinary) {
+            discarded('device', registry.handle, 'binary message');
             return;
         }
-        registry.sendToDevice(data, isBinary);
+        const text = data.toString();
+        relayFromDevice(API_VERSION, registry.handle, text);
+
+        const parsed = parseDeviceMessage(text);
+        if (parsed.kind === 'invalid') {
+            discarded('device', registry.handle, parsed.reason);
+            return;
+        }
+        if (parsed.kind === 'closeSession') {
+            this.closeSessionByDevice(registry, parsed.closeSession);
+            return;
+        }
+        const { sessionId, message } = parsed.envelope;
+        const forwarded = JSON.stringify(message);
+        if (sessionId === undefined) {
+            for (const session of registry.getSessions()) {
+                session.ws.send(forwarded);
+            }
+            return;
+        }
+        const session = registry.getSessionById(sessionId);
+        if (!session) {
+            discarded('device', registry.handle, `no session ${sessionId}`);
+            return;
+        }
+        session.ws.send(forwarded);
+    }
+
+    // C.6.15.4, Table C.X2: forwards a message of a local client to the
+    // device, in the envelope with the "sessionId" of its session. A message
+    // of a socket that is not the one of a session and one of a suspended
+    // session (C.6.15.5) are dropped; a binary message and one that is not
+    // JSON are discarded
+    public forwardFromClient(registry: Registry, ws: WebSocket, data: RawData, isBinary: boolean): void {
+        const session = registry.getSessionByConnection(ws);
+        if (!session || session.state === 'suspended') {
+            return;
+        }
+        if (isBinary) {
+            discarded('client', session.clientId, 'binary message');
+            return;
+        }
+        const message = parseJson(data.toString());
+        if (message === undefined) {
+            discarded('client', session.clientId, 'not JSON');
+            return;
+        }
+        registry.sendText(JSON.stringify({ sessionId: session.sessionId, message }));
     }
 
     // Removes every registration, as removeRegistry does for each one
@@ -225,7 +263,7 @@ class RegistryManager {
         return this.entryPointByToken.get(token);
     }
 
-    // Table C.87: sequence number of the class; 0 for a class without events
+    // Table C.X5: sequence number of the class; 0 for a class without events
     public getSequence(deviceClass: string): number {
         return this.sequenceByClass.get(deviceClass) ?? 0;
     }
@@ -260,8 +298,8 @@ class RegistryManager {
     }
 
     // C.4.4: releases the resources of the client: removes the registrations
-    // it made, ends its communication pairs, telling it that the device is no
-    // longer available, and removes its local entry points and its
+    // it made, ends its communication sessions, closing its connections
+    // without a message, and removes its local entry points and its
     // notification listeners
     public releaseClient(clientId: string): void {
         for (const registry of [...this.registryByHandle.values()]) {
@@ -270,15 +308,13 @@ class RegistryManager {
             }
         }
         for (const registry of this.registryByHandle.values()) {
-            const pair = registry.getPair();
-            if (pair?.clientId !== clientId) {
+            const session = registry.getSession(clientId);
+            if (!session) {
                 continue;
             }
-            registry.setPair(undefined);
-            sendAndClose(pair.ws, { event: 'pairEnded', reason: 'deviceUnavailable' }, CLOSE_DEVICE_UNAVAILABLE);
-            this.notify(EventType.PAIR_ENDED, registry);
-            registry.notifyDevice({ event: 'pairEnded', clientType: pair.clientType });
-            this.project(registry.handle);
+            const ws = session.ws;
+            this.closeSession(registry, session);
+            ws.close();
         }
         this.removeClientEntryPoints(clientId);
         listeners.removeClientListeners(clientId);
@@ -308,7 +344,7 @@ class RegistryManager {
         }
     }
 
-    // Table C.87: increments the sequence number of the class of the
+    // Table C.X5: increments the sequence number of the class of the
     // registry and delivers the event to the listeners of the remote-device
     // event class, unfiltered or filtered by that class
     protected notify(eventType: EventType, registry: Registry): void {
@@ -328,17 +364,112 @@ class RegistryManager {
         projectRegistry(handle, () => this.registryByHandle.get(handle));
     }
 
-    // C.6.15.5: the device is no longer available; the local client in the
-    // pair is told so and its connection closed. The unavailable event
-    // stands for the end of the pair, and the device gets no Table C.86
-    // message
-    protected endPairByUnavailability(registry: Registry): void {
-        const pair = registry.getPair();
-        if (!pair) {
+    // Ends the session and tells the device
+    protected closeSession(registry: Registry, session: Session): void {
+        registry.removeSession(session);
+        this.tellDeviceEnded(registry, session);
+        this.project(registry.handle);
+    }
+
+    // Table C.X4: ends the session in "sessionId", telling its local client
+    // and then the device, and blocks the client if "block" is true; an
+    // unknown "sessionId" is discarded
+    protected closeSessionByDevice(registry: Registry, request: CloseSession): void {
+        const session = registry.getSessionById(request.sessionId);
+        if (!session) {
+            discarded('device', registry.handle, `closeSession of no session ${request.sessionId}`);
             return;
         }
-        registry.setPair(undefined);
-        sendAndClose(pair.ws, { event: 'pairEnded', reason: 'deviceUnavailable' }, CLOSE_DEVICE_UNAVAILABLE);
+        if (request.block) {
+            registry.block(session.clientId);
+        }
+        registry.removeSession(session);
+        sendAndClose(session.ws, { event: 'sessionEnded', reason: 'closedByDevice' }, CLOSE_CLOSED_BY_DEVICE);
+        this.tellDeviceEnded(registry, session);
+        this.project(registry.handle);
+    }
+
+    // The registration that changes class starts over: its sessions end,
+    // its local entry points and blocks are dropped and it gets a new
+    // deviceId; the device leaves the old class and enters the new one
+    protected changeClass(registry: Registry, deviceClass: string, supportedTypes: string[]): void {
+        registry.cancelSuspension();
+        this.endSessionsByUnavailability(registry);
+        if (registry.isConnected()) {
+            this.notify(EventType.UNAVAILABLE, registry);
+        }
+        this.removeFromClass(registry);
+        for (const token of registry.changeClass(deviceClass, supportedTypes)) {
+            this.entryPointByToken.delete(token);
+        }
+        this.addToClass(registry);
+        if (registry.isConnected()) {
+            this.notify(EventType.AVAILABLE, registry);
+        }
+    }
+
+    // Table C.X3: tells the device the end of the session or, while its
+    // connection is lost, keeps the end to tell it when it connects again
+    protected tellDeviceEnded(registry: Registry, session: Session): void {
+        if (registry.isConnected()) {
+            registry.notifyDevice({ event: 'sessionClosed', sessionId: session.sessionId, clientType: session.clientType });
+            return;
+        }
+        registry.recordEndedWhileDisconnected(session);
+    }
+
+    // C.6.15.5: suspends the sessions of the device, tells each local client
+    // and starts the suspension
+    protected suspendSessions(registry: Registry): void {
+        if (!registry.hasSessions()) {
+            return;
+        }
+        for (const session of registry.getSessions()) {
+            session.state = 'suspended';
+            sendToClient(session, { event: 'sessionSuspended' });
+        }
+        registry.startSuspension(SESSION_SUSPENSION_MS, () => this.expireSuspension(registry));
+    }
+
+    // C.6.15.5: the suspension expired; each session ends, its local client is
+    // told so and the end is kept to tell the device
+    protected expireSuspension(registry: Registry): void {
+        for (const session of registry.getSessions()) {
+            registry.removeSession(session);
+            registry.recordEndedWhileDisconnected(session);
+            sendAndClose(session.ws, { event: 'sessionEnded', reason: 'deviceUnavailable' }, CLOSE_DEVICE_UNAVAILABLE);
+        }
+        this.project(registry.handle);
+    }
+
+    // Table C.X3 and C.6.15.5: the device connected again. Before any other
+    // message, it gets sessionResumed for each suspended session and
+    // sessionClosed for each session that ended meanwhile; then each local
+    // client of a resumed session is told so
+    protected resumeSessions(registry: Registry): void {
+        registry.cancelSuspension();
+        const resumed = registry.getSessions();
+        for (const session of resumed) {
+            registry.notifyDevice({ event: 'sessionResumed', sessionId: session.sessionId, clientType: session.clientType });
+        }
+        for (const ended of registry.takeEndedWhileDisconnected()) {
+            registry.notifyDevice({ event: 'sessionClosed', sessionId: ended.sessionId, clientType: ended.clientType });
+        }
+        for (const session of resumed) {
+            session.state = 'active';
+            sendToClient(session, { event: 'sessionResumed' });
+        }
+    }
+
+    // C.6.15.5: the registration is removed or changes class; each local
+    // client in a session, active or suspended, is told so and its
+    // connection closed, and the device is told each end
+    protected endSessionsByUnavailability(registry: Registry): void {
+        for (const session of registry.getSessions()) {
+            registry.removeSession(session);
+            sendAndClose(session.ws, { event: 'sessionEnded', reason: 'deviceUnavailable' }, CLOSE_DEVICE_UNAVAILABLE);
+            this.tellDeviceEnded(registry, session);
+        }
     }
 
     protected addToClass(registry: Registry): void {
@@ -365,8 +496,19 @@ class RegistryManager {
     }
 }
 
+function sendToClient(session: Session, notice: SessionStateNotice): void {
+    session.ws.send(JSON.stringify(notice));
+}
+
+// Logs a message discarded by the forwarding: from the device of the handle
+// or from the local client of the clientid
+function discarded(from: 'device' | 'client', id: string, reason: string): void {
+    logger.error(`[v100.0 remote-device] message of ${from} ${id} discarded: ${reason}`);
+}
+
 // Single instance shared by the API and the entry server
 export const registries = new RegistryManager();
 
 onAssociatedEnded((associatedId) => registries.releaseClient(associatedId));
 onClientBlocked((clientId) => registries.releaseClient(clientId));
+

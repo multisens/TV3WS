@@ -1,19 +1,30 @@
 import { v4 as uuidv4 } from 'uuid';
-import { RawData, WebSocket } from 'ws';
+import { WebSocket } from 'ws';
 import { generateToken } from '../../util/token';
 import { ClientType } from '../../util/client';
-import { PairNotice } from './messages';
+import { SessionNotice } from './messages';
 
-// Figure C.8: local client in a communication pair with the device
-export type Pair = {
+// C.6.15.1: communication session of a local client with the device;
+// suspended while the connection of the device is lost
+export type Session = {
+    sessionId: string;
     ws: WebSocket;
     clientId: string;
+    clientType: ClientType;
+    state: 'active' | 'suspended';
+};
+
+// Table C.X3: a session that ended while the connection of the device was
+// lost, told to the device when it connects again
+export type EndedSession = {
+    sessionId: string;
     clientType: ClientType;
 };
 
 export default class Registry {
     public readonly handle = uuidv4();
-    public readonly deviceId = uuidv4();
+    // Renewed when the registration changes class (C.6.15.2)
+    public deviceId = uuidv4();
     public readonly token = generateToken();
 
     // Client that made the registration (C.4.4)
@@ -26,7 +37,15 @@ export default class Registry {
     protected localTokens = new Map<string, string>();
     protected ws?: WebSocket;
     protected disconnectedAt: number;
-    protected pair?: Pair;
+
+    // Communication sessions, by clientId: a local client has at most one
+    // session with the device
+    protected sessions = new Map<string, Session>();
+    protected endedWhileDisconnected: EndedSession[] = [];
+
+    // Table C.X4: local clients blocked by the device, by clientId
+    protected blockedClients = new Set<string>();
+    protected suspensionTimer?: NodeJS.Timeout;
 
     constructor(deviceClass: string, supportedTypes: string[], registeredBy: string) {
         this.registeredBy = registeredBy;
@@ -63,11 +82,21 @@ export default class Registry {
         this.localTokens.delete(clientId);
     }
 
-    // Replaces the class and the supported types; handle, deviceId, token
-    // and connection are kept
-    public update(deviceClass: string, supportedTypes: string[]): void {
+    public updateSupportedTypes(supportedTypes: string[]): void {
+        this.supportedTypes = supportedTypes;
+    }
+
+    // The registration takes another class as a new one: a new deviceId, no
+    // block and no local entry point, whose tokens are returned; handle,
+    // token and connection of the device are kept
+    public changeClass(deviceClass: string, supportedTypes: string[]): string[] {
+        const localTokens = this.getLocalTokens();
         this.deviceClass = deviceClass;
         this.supportedTypes = supportedTypes;
+        this.deviceId = uuidv4();
+        this.blockedClients.clear();
+        this.localTokens.clear();
+        return localTokens;
     }
 
     // Figure C.7: Connected while there is a connection of the device
@@ -75,27 +104,86 @@ export default class Registry {
         return this.ws !== undefined;
     }
 
-    public isPaired(): boolean {
-        return this.pair !== undefined;
+    public hasSessions(): boolean {
+        return this.sessions.size > 0;
     }
 
-    public getPair(): Pair | undefined {
-        return this.pair;
+    public sessionCount(): number {
+        return this.sessions.size;
     }
 
-    public setPair(pair: Pair | undefined): void {
-        this.pair = pair;
+    public getSessions(): Session[] {
+        return [...this.sessions.values()];
     }
 
-    // Sends the Table C.86 message to the device, if it is connected
-    public notifyDevice(notice: PairNotice): void {
+    public getSession(clientId: string): Session | undefined {
+        return this.sessions.get(clientId);
+    }
+
+    public getSessionById(sessionId: string): Session | undefined {
+        for (const session of this.sessions.values()) {
+            if (session.sessionId === sessionId) {
+                return session;
+            }
+        }
+        return undefined;
+    }
+
+    public getSessionByConnection(ws: WebSocket): Session | undefined {
+        for (const session of this.sessions.values()) {
+            if (session.ws === ws) {
+                return session;
+            }
+        }
+        return undefined;
+    }
+
+    // Forms the session of the client, with a sessionId unique among the
+    // sessions of the device
+    public addSession(ws: WebSocket, clientId: string, clientType: ClientType): Session {
+        const session: Session = { sessionId: uuidv4(), ws, clientId, clientType, state: 'active' };
+        this.sessions.set(clientId, session);
+        return session;
+    }
+
+    public removeSession(session: Session): void {
+        this.sessions.delete(session.clientId);
+    }
+
+    public isBlocked(clientId: string): boolean {
+        return this.blockedClients.has(clientId);
+    }
+
+    public block(clientId: string): void {
+        this.blockedClients.add(clientId);
+    }
+
+    public recordEndedWhileDisconnected(session: Session): void {
+        this.endedWhileDisconnected.push({ sessionId: session.sessionId, clientType: session.clientType });
+    }
+
+    // Returns the sessions that ended while the connection of the device was
+    // lost and forgets them
+    public takeEndedWhileDisconnected(): EndedSession[] {
+        const ended = this.endedWhileDisconnected;
+        this.endedWhileDisconnected = [];
+        return ended;
+    }
+
+    // C.6.15.5: runs onExpire when the suspension of the sessions expires
+    public startSuspension(durationMs: number, onExpire: () => void): void {
+        this.cancelSuspension();
+        this.suspensionTimer = setTimeout(onExpire, durationMs);
+    }
+
+    public cancelSuspension(): void {
+        clearTimeout(this.suspensionTimer);
+        this.suspensionTimer = undefined;
+    }
+
+    // Sends the Table C.X3 message to the device, if it is connected
+    public notifyDevice(notice: SessionNotice): void {
         this.ws?.send(JSON.stringify(notice));
-    }
-
-    // C.6.15.5: forwards a message of the local client in the pair to the
-    // device, if it is connected
-    public sendToDevice(data: RawData, isBinary: boolean): void {
-        this.ws?.send(data, { binary: isBinary });
     }
 
     // Sends a text message to the device; false if it is not connected

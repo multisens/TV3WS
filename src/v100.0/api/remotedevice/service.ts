@@ -72,7 +72,7 @@ function listDevices(deviceClass: string, client: LocalClient): DeviceListRespon
         devices.push({
             deviceId: registry.deviceId,
             supportedTypes: registry.getSupportedTypes(),
-            paired: registry.isPaired(),
+            paired: registry.hasSessions(),
             url: localEntryPointUrl(token),
         });
     }
