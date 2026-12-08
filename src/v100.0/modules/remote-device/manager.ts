@@ -5,7 +5,7 @@ import { positiveIntFromEnv } from '../../../util';
 import logger from '../../../logger';
 import {
     CLOSE_CLOSED_BY_DEVICE, CLOSE_DEVICE_UNAVAILABLE, CLOSE_REFUSED_BY_DEVICE, CLOSE_SESSION_LIMIT_REACHED,
-    CloseSession, parseDeviceMessage, parseJson, sendAndClose, SessionEnded, SessionRefused,
+    CloseSession, parseDeviceMessage, parseJson, sendAndClose, SessionEnded, SessionRefused, SessionStateNotice,
 } from './messages';
 import { onAssociatedEnded } from '../../../modules/associated-app';
 import { onClientBlocked } from '../../../modules/client-revocation';
@@ -25,10 +25,7 @@ export type LocalEntryPoint = Extract<EntryPoint, { kind: 'local' }>;
 export enum EventType {
     AVAILABLE = 'available',
     UNAVAILABLE = 'unavailable'
-};
-
-// C.6.15.6, Table C.X5
-export const REMOTE_DEVICE_EVENT_CLASS = 'remote-device';
+}
 
 export type RemoteDeviceEvent = {
     eventType: EventType;
@@ -37,11 +34,18 @@ export type RemoteDeviceEvent = {
     sequence: number;
 };
 
+// C.6.15.6, Table C.X5
+export const REMOTE_DEVICE_EVENT_CLASS = 'remote-device';
+
 // C.6.15.5: limit of simultaneous communication sessions of a device
 const MAX_SESSIONS_PER_DEVICE = positiveIntFromEnv('MAX_SESSIONS_PER_DEVICE');
 
 // C.6.15.5: duration of the suspension of the sessions of a device
 const SESSION_SUSPENSION_MS = positiveIntFromEnv('SESSION_SUSPENSION_MS');
+
+// C.6.15.5: messages to the peer of a suspended or resumed session
+const SESSION_SUSPENDED: SessionStateNotice = { event: 'sessionSuspended' };
+const SESSION_RESUMED: SessionStateNotice = { event: 'sessionResumed' };
 
 // Close code of each refusal of a local connection (C.6.15.5)
 const CLOSE_CODE_OF_REFUSAL: Record<SessionRefused['reason'], number> = {
@@ -49,8 +53,6 @@ const CLOSE_CODE_OF_REFUSAL: Record<SessionRefused['reason'], number> = {
     sessionLimitReached: CLOSE_SESSION_LIMIT_REACHED,
     refusedByDevice: CLOSE_REFUSED_BY_DEVICE,
 };
-
-listeners.defineEventClass(REMOTE_DEVICE_EVENT_CLASS);
 
 class RegistryManager {
     protected registryByHandle = new Map<string, Registry>();
@@ -132,7 +134,7 @@ class RegistryManager {
             session.peer.ws = ws;
             previous.close();
             if (session.state === 'suspended') {
-                deliver(registry, session, { event: 'sessionSuspended' });
+                deliver(registry, session, SESSION_SUSPENDED);
             }
             return;
         }
@@ -456,7 +458,7 @@ class RegistryManager {
         }
         for (const session of registry.getSessions()) {
             session.state = 'suspended';
-            deliver(registry, session, { event: 'sessionSuspended' });
+            deliver(registry, session, SESSION_SUSPENDED);
         }
         registry.startSuspension(SESSION_SUSPENSION_MS, () => this.expireSuspension(registry));
     }
@@ -487,7 +489,7 @@ class RegistryManager {
         }
         for (const session of resumed) {
             session.state = 'active';
-            deliver(registry, session, { event: 'sessionResumed' });
+            deliver(registry, session, SESSION_RESUMED);
         }
     }
 
@@ -573,6 +575,7 @@ function discarded(from: 'device' | 'client', id: string, reason: string): void 
 // Single instance shared by the API and the entry server
 export const registries = new RegistryManager();
 
+listeners.defineEventClass(REMOTE_DEVICE_EVENT_CLASS);
 onAssociatedEnded((associatedId) => registries.releaseClient(associatedId));
 onClientBlocked((clientId) => registries.releaseClient(clientId));
 

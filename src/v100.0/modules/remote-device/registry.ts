@@ -4,9 +4,6 @@ import { generateToken } from '../../util/token';
 import { ClientType } from '../../util/client';
 import { SessionClientType, SessionNotice } from './messages';
 
-// clientId of the session of aop-sensory-effect-manager
-export const SENSORY_EFFECT_MANAGER_ID = 'aop-sensory-effect-manager';
-
 // C.6.15.1: communication session with the device, suspended while the
 // connection of the device is lost: of a local client, on its connection
 // to the local entry point, or of aop-sensory-effect-manager, through the
@@ -25,6 +22,9 @@ export type EndedSession = {
     sessionId: string;
     clientType: SessionClientType;
 };
+
+// clientId of the session of aop-sensory-effect-manager
+export const SENSORY_EFFECT_MANAGER_ID = 'aop-sensory-effect-manager';
 
 export default class Registry {
     public readonly handle = uuidv4();

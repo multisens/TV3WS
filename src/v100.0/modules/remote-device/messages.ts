@@ -1,12 +1,6 @@
 import { WebSocket } from 'ws';
 import { ClientType } from '../../util/client';
 
-// Close codes of the local connections refused or whose session ends
-export const CLOSE_SESSION_LIMIT_REACHED = 4001;
-export const CLOSE_DEVICE_UNAVAILABLE = 4002;
-export const CLOSE_REFUSED_BY_DEVICE = 4003;
-export const CLOSE_CLOSED_BY_DEVICE = 4004;
-
 // Table C.X3: who holds the session; aop-sensory-effect-manager has a value
 // of its own, outside the two of the table
 export type SessionClientType = ClientType | 'sensoryEffectManager';
@@ -56,6 +50,12 @@ export type DeviceMessage =
     | { kind: 'envelope'; envelope: Envelope }
     | { kind: 'closeSession'; closeSession: CloseSession }
     | { kind: 'invalid'; reason: string };
+
+// Close codes of the local connections refused or whose session ends
+export const CLOSE_SESSION_LIMIT_REACHED = 4001;
+export const CLOSE_DEVICE_UNAVAILABLE = 4002;
+export const CLOSE_REFUSED_BY_DEVICE = 4003;
+export const CLOSE_CLOSED_BY_DEVICE = 4004;
 
 // Sends the message as the last one on the connection and closes it with
 // the code

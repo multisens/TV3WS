@@ -3,11 +3,11 @@ import { clearRemoteDevicesV100, removeRemoteDeviceV100, writeRemoteDeviceV100 }
 import { registrationChanged, registrationsCleared } from '../../../modules/sensory-effect-relay';
 import Registry from './registry';
 
-export const API_VERSION = '100.0';
-
 // Sends a message of aop-sensory-effect-manager to the device of the
 // registry; false if the device is not connected
 export type ManagerSender = (registry: Registry, message: string) => boolean;
+
+export const API_VERSION = '100.0';
 
 // Pending writes of each handle; a write starts after the previous one of
 // the same handle
