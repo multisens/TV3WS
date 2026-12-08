@@ -79,7 +79,6 @@ function projectionOf(registry: Registry): Record<string, string> {
         deviceClass: registry.getDeviceClass(),
         supportedTypes: JSON.stringify(registry.getSupportedTypes()),
         state: registry.isConnected() ? 'connected' : 'registered',
-        paired: String(registry.hasSessions()),
         disconnectedAt: String(registry.getDisconnectedAt()),
         registeredBy: registry.registeredBy,
     };

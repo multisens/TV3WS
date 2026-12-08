@@ -13,7 +13,6 @@ export type RegisterResponse = {
 export type DeviceInfo = {
     deviceId: string;
     supportedTypes: string[];
-    paired: boolean;
     url: string;
 };
 
@@ -72,7 +71,6 @@ function listDevices(deviceClass: string, client: LocalClient): DeviceListRespon
         devices.push({
             deviceId: registry.deviceId,
             supportedTypes: registry.getSupportedTypes(),
-            paired: registry.hasSessions(),
             url: localEntryPointUrl(token),
         });
     }

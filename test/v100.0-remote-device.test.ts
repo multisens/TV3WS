@@ -15,7 +15,7 @@ import type Registry from '../src/v100.0/modules/remote-device/registry';
 import { createFakeMqtt, TOPICS } from './helpers/fake-mqtt';
 
 // A device of the listing (Table C.80).
-type ListedDevice = { deviceId: string; url: string; supportedTypes: string[]; paired: boolean };
+type ListedDevice = { deviceId: string; url: string; supportedTypes: string[] };
 
 // The fields of the responses of C.6.15 the cases read; a field the response
 // lacks reads as undefined and fails the assertion.
@@ -707,7 +707,7 @@ test('listagem: classe sem dispositivo disponível responde só o sequence (Tabe
     assert.deepEqual(r.json, { sequence: 0 });
 });
 
-test('listagem: só os conectados, com deviceId distinto do handle, supportedTypes e paired', async () => {
+test('listagem: só os conectados, com deviceId distinto do handle, supportedTypes e url', async () => {
     const idle = await registerIn('lista-a');
     const active = await registerIn('lista-a');
     await open(active.url);
@@ -718,12 +718,11 @@ test('listagem: só os conectados, com deviceId distinto do handle, supportedTyp
     assert.equal(r.json.sequence, registries.getSequence('lista-a'));
     assert.equal(r.json.devices.length, 1);
     const [item] = r.json.devices;
-    assert.deepEqual(Object.keys(item).sort(), ['deviceId', 'paired', 'supportedTypes', 'url']);
+    assert.deepEqual(Object.keys(item).sort(), ['deviceId', 'supportedTypes', 'url']);
     assert.equal(item.deviceId, registries.getRegistryByHandle(active.handle).deviceId);
     assert.notEqual(item.deviceId, active.handle);
     assert.notEqual(item.deviceId, idle.handle);
     assert.deepEqual(item.supportedTypes, ['application/x-ncl360']);
-    assert.equal(item.paired, false);
 });
 
 test('listagem: url local estável por cliente, distinta entre clientes, ws:// na porta local', async () => {
@@ -742,21 +741,6 @@ test('listagem: url local estável por cliente, distinta entre clientes, ws:// n
     assert.notEqual(other, associated);
     assert.match(first, /^ws:\/\/localhost:\d+\/rd\/[A-Za-z0-9_-]+$/);
     assert.notEqual(new URL(first).port, new URL(reg.url).port);
-});
-
-test('listagem: paired fica true com a sessão formada pela url listada', async () => {
-    const reg = await registerIn('lista-c');
-    await open(reg.url);
-    await waitFor(() => isConnected(reg.handle));
-
-    const url = (await list('lista-c', ASSOCIATED)).json.devices[0].url;
-    await open(url);
-    const registry = registries.getRegistryByHandle(reg.handle);
-    await waitFor(() => registry.hasSessions());
-
-    const r = await list('lista-c', STAND_ALONE);
-    assert.equal(r.json.devices[0].paired, true);
-    assert.equal(r.json.sequence, registries.getSequence('lista-c'));
 });
 
 test('eventos remote-device: available e unavailable, em ordem; a sessão não gera evento (C.6.15.6)', async () => {
@@ -802,7 +786,7 @@ test('eventos remote-device: filtro classId; sessão e recusa não geram evento'
     assert.equal(elsewhere.length, 0);
 });
 
-test('projeção no Redis: registro, conexão, sessão, queda e cancelamento, sem o token do ponto de entrada', async () => {
+test('projeção no Redis: registro, conexão, queda e cancelamento, sem o token do ponto de entrada', async () => {
     const { handle, registry, device } = await connectedDevice();
     await waitFor(() => projected(handle)?.state === 'connected');
     assert.deepEqual(projected(handle), {
@@ -810,17 +794,12 @@ test('projeção no Redis: registro, conexão, sessão, queda e cancelamento, se
         deviceClass: 'c',
         supportedTypes: '["t"]',
         state: 'connected',
-        paired: 'false',
         disconnectedAt: String(registry.getDisconnectedAt()),
         registeredBy: 'dispositivo-1',
     });
 
-    await open(localUrlOf(registry, 'sa', 'standAlone'));
-    await waitFor(() => projected(handle)?.paired === 'true');
-
     device.close();
     await waitFor(() => projected(handle)?.state === 'registered');
-    assert.equal(projected(handle)?.paired, 'true');
     assert.equal(projected(handle)?.disconnectedAt, String(registry.getDisconnectedAt()));
 
     const updated = await call('POST', v100(`/${handle}`), { deviceClass: 'd', supportedTypes: [] });
