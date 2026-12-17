@@ -1,4 +1,4 @@
-// Material TLS do receptor: TV30_TLS_DIR, senao HTTPS_KEY/HTTPS_CERT.
+// TLS material of the receiver: TV30_TLS_DIR, otherwise HTTPS_KEY/HTTPS_CERT.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'fs';
