@@ -17,8 +17,13 @@ test('TV30_TLS_DIR com key.pem e cert.pem prevalece sobre HTTPS_KEY/HTTPS_CERT',
     fs.rmSync(dir, { recursive: true });
 });
 
-test('sem o diretorio (ou sem os arquivos), HTTPS_KEY/HTTPS_CERT; sem nada, nenhum', () => {
+test('TV30_TLS_DIR sem os arquivos e erro, mesmo com HTTPS_KEY/HTTPS_CERT', () => {
     const env = { TV30_TLS_DIR: '/nao/existe', HTTPS_KEY: Buffer.from('k').toString('base64'), HTTPS_CERT: Buffer.from('c').toString('base64') };
+    assert.throws(() => loadTls(env), /TV30_TLS_DIR: cannot read \/nao\/existe\/key\.pem/);
+});
+
+test('sem TV30_TLS_DIR, HTTPS_KEY/HTTPS_CERT; sem nada, nenhum', () => {
+    const env = { HTTPS_KEY: Buffer.from('k').toString('base64'), HTTPS_CERT: Buffer.from('c').toString('base64') };
     const t = loadTls(env);
     assert.equal(t?.key.toString(), 'k');
     assert.equal(t?.source, 'HTTPS_KEY/HTTPS_CERT');

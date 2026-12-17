@@ -4,7 +4,8 @@ import path from 'path';
 // Self-signed certificate of the receiver: HTTPS, serverCert of the pairing
 // (Table C.4) and wss:// of the entry point of the remote device (Table
 // C.76). Source: TV30_TLS_DIR (key.pem, cert.pem), otherwise HTTPS_KEY and
-// HTTPS_CERT in base64; without any, only HTTP and ws://.
+// HTTPS_CERT in base64; without any, only HTTP and ws://. A TV30_TLS_DIR
+// whose files cannot be read is an error.
 export type TlsMaterial = { key: Buffer; cert: Buffer; source: string };
 
 let cached: TlsMaterial | undefined | null = null;
@@ -12,15 +13,11 @@ let cached: TlsMaterial | undefined | null = null;
 export function loadTls(env: NodeJS.ProcessEnv = process.env): TlsMaterial | undefined {
     const dir = env.TV30_TLS_DIR?.trim();
     if (dir) {
-        try {
-            return {
-                key: fs.readFileSync(path.join(dir, 'key.pem')),
-                cert: fs.readFileSync(path.join(dir, 'cert.pem')),
-                source: `TV30_TLS_DIR (${dir})`,
-            };
-        } catch {
-            // Falls back to the variables.
-        }
+        return {
+            key: readTlsDirFile(dir, 'key.pem'),
+            cert: readTlsDirFile(dir, 'cert.pem'),
+            source: `TV30_TLS_DIR (${dir})`,
+        };
     }
     const key = env.HTTPS_KEY?.trim();
     const cert = env.HTTPS_CERT?.trim();
@@ -59,4 +56,15 @@ export function wsTls(env: NodeJS.ProcessEnv = process.env): boolean {
 
 export function _resetTlsCache(): void {
     cached = null;
+}
+
+// Reads a file of TV30_TLS_DIR; an error names the variable and the file.
+function readTlsDirFile(dir: string, name: string): Buffer {
+    const file = path.join(dir, name);
+    try {
+        return fs.readFileSync(file);
+    } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        throw new Error(`TV30_TLS_DIR: cannot read ${file}: ${reason}`);
+    }
 }
