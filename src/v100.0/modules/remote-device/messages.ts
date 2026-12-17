@@ -1,8 +1,8 @@
 import { WebSocket } from 'ws';
 import { ClientType } from '../../util/client';
 
-// Table C.X3: who holds the session; aop-sensory-effect-manager has a value
-// of its own, outside the two of the table
+// Table C.X3: who holds the session, a local client or
+// aop-sensory-effect-manager
 export type SessionClientType = ClientType | 'sensoryEffectManager';
 
 // C.6.15.4, Table C.X3: message to the device on each formation and end of
