@@ -567,13 +567,15 @@ test('no desassociado do dispositivo: os tratadores dos topicos do no sao removi
     assert.equal((await call('DELETE', `/${r.json.handle}`)).status, 200);
 });
 
-test('nos do documento lidos de app:doc-nodes no inicio da aplicacao, ligados ao dispositivo que nomeiam; liberados no fim dela, nao no de outra', async () => {
+test('nos do documento lidos de app:doc-nodes no inicio da aplicacao, ligados ao dispositivo que nomeiam, sem os do dispositivo base; liberados no fim dela, nao no de outra', async () => {
     const devPort = await freePort();
     portRange(devPort);
     const r = await call('POST', '/', BODY);
     assert.equal(r.status, 200, JSON.stringify(r.json));
     const handle = r.json.handle;
     const nodes = [
+        { id: 'ctx', type: 'context' },
+        { id: 'ctx.painel', type: 'media', mimeType: 'light', src: 'media/painel.svg' },
         { id: 'ctx.efeito', type: 'media', mimeType: 'light', device: handle },
         { id: 'ctx.video', type: 'media', mimeType: 'video/mp4', device: handle },
     ];
@@ -583,6 +585,7 @@ test('nos do documento lidos de app:doc-nodes no inicio da aplicacao, ligados ao
     const prefix = `${NODE_APP_DOC}/ctx/efeito`;
     await waitForCondition(() => topicHandlers.has(`${prefix}/preparationEvent/actionNotification`));
     assert.equal(topicHandlers.has(`${NODE_APP_DOC}/ctx/video/interfaces`), false, 'tipo nao suportado: no nao ligado');
+    assert.equal(topicHandlers.has(`${NODE_APP_DOC}/ctx/painel/interfaces`), false, 'no do dispositivo base: nao ligado');
     assert.deepEqual(manager.getDeviceByHandle(handle)!.getNodeApplication(), NODE_APP);
 
     const ws = await connects(r.json.url);

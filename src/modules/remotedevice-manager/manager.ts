@@ -153,6 +153,9 @@ async function onApplicationStarted(application: Application): Promise<void> {
         }
     }
     for (const node of nodes) {
+        if (node.device === undefined || node.mimeType === undefined) {
+            continue;
+        }
         const device = devices.get(node.device);
         if (device?.support(node.mimeType)) {
             device.setNode(node, application);
