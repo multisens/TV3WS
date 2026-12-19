@@ -109,9 +109,9 @@ export default class RemoteDevice {
 
         ws.on('close', () => {
             logger.info(`${this.handle} disconnected.`);
-            // Without an API to answer, a storage failure goes to the log.
+            // A storage failure of the removal goes to the log.
             removeRemoteDevice(this.handle).catch((err: Error) => {
-                logger.error(`[remote-devices] removal of ${this.handle} after the disconnection failed: ${err?.message}`);
+                logger.error(`[remote-devices] removal of ${this.handle} after the disconnection failed: ${err.message}`);
             });
         });
 

@@ -170,8 +170,7 @@ function notifyAvailability(eventType: 'available' | 'unavailable', deviceClass:
     });
 }
 
-// Without an API to answer, a storage failure of the release goes to the
-// log.
+// Releases the client; a storage failure of the release goes to the log.
 function releaseClientLogged(clientId: string): void {
     releaseClient(clientId).catch((err: Error) => {
         logger.error(`[remote-devices] release of the client ${clientId} failed: ${err.message}`);
