@@ -956,7 +956,8 @@ test('classe sensory-effect: aviso ao gestor depois da projecao, cancelamento e 
     assert.equal(mqtt.handlers.has(`${SE_ROOT}/${reg.handle}/to-device`), false);
 
     await startProjection();
-    assert.deepEqual(notices()[notices().length - 1], { event: 'cleared', apiVersion: '100.0' });
+    const cleared = mqtt.published.filter(([t]) => t === 'aop/remote-devices/cleared').map(([, m]) => JSON.parse(m));
+    assert.deepEqual(cleared[cleared.length - 1], { event: 'cleared', apiVersion: '100.0' });
 });
 
 test('gestor: o primeiro comando forma a sessão (sensoryEffectManager) e vai no envelope; a resposta volta sem envelope', async () => {
@@ -1040,6 +1041,80 @@ test('gestor: a queda suspende a sessão e descarta os comandos; a volta a retom
     await waitFor(() => fromDevice(handle).length === 2);
     assert.deepEqual(fromDevice(handle)[1], { event: 'sessionResumed' });
     assert.deepEqual(inbox(back), [{ event: 'sessionResumed', sessionId, clientType: 'sensoryEffectManager' }]);
+});
+
+const NCL_ROOT = 'aop/remote-devices/ncl-360-vr';
+
+// Messages of the device published to ginga-ncl-remote-device-manager
+const fromNclDevice = (handle: string) => mqtt.published
+    .filter(([t]) => t === `${NCL_ROOT}/${handle}/from-device`)
+    .map(([, m]) => JSON.parse(m));
+
+// A message of ginga-ncl-remote-device-manager for the device
+const toNclDevice = (handle: string, message: unknown) =>
+    mqtt.deliver(`${NCL_ROOT}/${handle}/to-device`, JSON.stringify(message));
+
+// Registers and connects a device of the ncl-360-vr class, relayed to
+// ginga-ncl-remote-device-manager
+async function nclDevice(): Promise<{ handle: string; registry: Registry; device: WebSocket; deviceInbox: unknown[] }> {
+    const reg = await registerIn('ncl-360-vr');
+    const device = await open(reg.url);
+    await waitFor(() => isConnected(reg.handle));
+    await waitFor(() => mqtt.handlers.has(`${NCL_ROOT}/${reg.handle}/to-device`));
+    const registry = registries.getRegistryByHandle(reg.handle);
+    return { handle: reg.handle, registry, device, deviceInbox: inbox(device) };
+}
+
+test('RDM: o primeiro comando forma a sessão da aplicação em execução (associated) e vai no envelope; a resposta volta sem envelope', async () => {
+    const { handle, registry, device, deviceInbox } = await nclDevice();
+    const request = { type: 'application/x-ncl360', capabilities: [{ name: 'screenSize' }] };
+    await toNclDevice(handle, request);
+    await waitFor(() => deviceInbox.length === 2);
+    const clientId = `${APP_A.serviceContextId}/${APP_A.appId}`;
+    const sessionId = registry.getSession(clientId)?.sessionId;
+    assert.ok(sessionId);
+    assert.deepEqual(deviceInbox, [
+        { event: 'sessionOpened', sessionId, clientType: 'associated' },
+        { sessionId, message: request },
+    ]);
+
+    const report = { type: 'application/x-ncl360', capabilities: [{ name: 'screenSize', value: '1920,1080' }] };
+    device.send(JSON.stringify({ sessionId, message: report }));
+    await waitFor(() => fromNclDevice(handle).length === 1);
+    assert.deepEqual(fromNclDevice(handle), [report]);
+});
+
+test('RDM: o fim da aplicação encerra a sessão dela, com sessionClosed ao dispositivo; sem aplicação, o comando é descartado', async () => {
+    const { handle, registry, deviceInbox } = await nclDevice();
+    await toNclDevice(handle, { type: 'application/x-ncl360', capabilities: [{ name: 'screenSize' }] });
+    await waitFor(() => deviceInbox.length === 2);
+    const sessionId = registry.getSession(`${APP_A.serviceContextId}/${APP_A.appId}`)?.sessionId;
+
+    await endApplication(APP_A);
+    assert.equal(registry.hasSessions(), false);
+    await waitFor(() => deviceInbox.length === 3);
+    assert.deepEqual(deviceInbox[2], { event: 'sessionClosed', sessionId, clientType: 'associated' });
+
+    await toNclDevice(handle, { type: 'application/x-ncl360', capabilities: [{ name: 'screenSize' }] });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(registry.hasSessions(), false);
+    assert.equal(deviceInbox.length, 3);
+    await startApplication(APP_A);
+});
+
+test('eventos remote-device também na mensageria, no tópico da classe, com handle e apiVersion', async () => {
+    mqtt.published.length = 0;
+    const { handle, registry, device } = await nclDevice();
+    const events = () => mqtt.published.filter(([t]) => t === `${NCL_ROOT}/events`).map(([, m]) => JSON.parse(m));
+    await waitFor(() => events().length === 1);
+    const first = events()[0];
+    assert.deepEqual(first, {
+        eventType: 'available', classId: 'ncl-360-vr', deviceId: registry.deviceId,
+        sequence: first.sequence, handle, apiVersion: '100.0',
+    });
+    device.close();
+    await waitFor(() => events().length === 2);
+    assert.deepEqual(events()[1], { ...first, eventType: 'unavailable', sequence: first.sequence + 1 });
 });
 
 function stub(rel: string, exports: object): void {

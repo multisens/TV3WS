@@ -41,7 +41,6 @@ const fakeMqtt = {
     addTopicHandler(t: string, f: (m: string, t?: string) => void | Promise<void>) { handlers.set(t, f); },
     removeTopicHandler() { /* nada */ },
     publish(t: string, m: string, r = true) { published.push([t, m, r]); },
-    parseTopic(t: string) { return t; },
 };
 
 stub('redis-client', { default: fake.redis });

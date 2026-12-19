@@ -6,14 +6,15 @@ import { SessionClientType, SessionNotice } from './messages';
 
 // C.6.15.1: communication session with the device, suspended while the
 // connection of the device is lost: of a local client, on its connection
-// to the local entry point, or of aop-sensory-effect-manager, through the
-// broker
+// to the local entry point or, through the broker, of
+// aop-sensory-effect-manager or of the Ginga-NCL application, for which
+// ginga-ncl-remote-device-manager talks
 export type Session = {
     sessionId: string;
     clientId: string;
     clientType: SessionClientType;
     state: 'active' | 'suspended';
-    peer: { kind: 'client'; ws: WebSocket } | { kind: 'manager' };
+    peer: { kind: 'client'; ws: WebSocket } | { kind: 'broker' };
 };
 
 // Table C.X3: a session that ended while the connection of the device was
@@ -151,15 +152,9 @@ export default class Registry {
         });
     }
 
-    // Forms the session of aop-sensory-effect-manager
-    public addManagerSession(): Session {
-        return this.add({
-            sessionId: uuidv4(),
-            clientId: SENSORY_EFFECT_MANAGER_ID,
-            clientType: 'sensoryEffectManager',
-            state: 'active',
-            peer: { kind: 'manager' },
-        });
+    // Forms the session of a client whose messages come through the broker
+    public addBrokerSession(clientId: string, clientType: SessionClientType): Session {
+        return this.add({ sessionId: uuidv4(), clientId, clientType, state: 'active', peer: { kind: 'broker' } });
     }
 
     public removeSession(session: Session): void {

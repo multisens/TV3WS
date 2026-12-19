@@ -10,7 +10,6 @@ type TopicHandler = (m: string, t?: string) => void | Promise<void>;
 
 export const TOPICS = {
     current_user: 'aop/currentUser',
-    app_doc: 'aop/:serviceId/:appId/doc',
 };
 
 const CLIENT_ID = 'tv3ws-client';
@@ -67,18 +66,6 @@ function publish(t: string, m: string, r: boolean = true): void {
     client.publish(t, m, { retain: r });
 }
 
-// Replaces each :name level by params[name], when present.
-function parseTopic(topic: string, params: Record<string, string>): string {
-    const levels = topic.split('/').map((level) => {
-        const key = level.startsWith(':') ? level.substring(1) : undefined;
-        if (key !== undefined && key in params) {
-            return params[key];
-        }
-        return level;
-    });
-    return levels.join('/');
-}
-
 // A rejection of an async handler is logged: loose, it would bring the
 // process down (unhandled rejection).
 function onMessage(topic: string, message: Buffer): void {
@@ -103,5 +90,4 @@ export default {
     addTopicHandler,
     removeTopicHandler,
     publish,
-    parseTopic,
 };

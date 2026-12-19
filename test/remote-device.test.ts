@@ -25,6 +25,7 @@ const fake = createFakeRedis();
 const store = fake.store;
 const published: [string, string][] = [];
 const RELAY_ROOT = 'aop/remote-devices/sensory-effect';
+const NCL_ROOT = 'aop/remote-devices/ncl-360-vr';
 
 function stub(rel: string, exports: object): void {
     const file = require.resolve(path.join(__dirname, '..', 'src', rel));
@@ -57,11 +58,7 @@ stub('mqtt-client', {
                 topicHandlers.delete(t);
             }
         },
-        parseTopic(t: string, params: Record<string, string>): string {
-            return t.split('/').map(level => params[level.slice(1)] ?? level).join('/');
-        },
     },
-    TOPICS: { app_doc: 'aop/:serviceId/:appId/doc' },
 });
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -174,10 +171,6 @@ const expectError = (r: { status: number; json?: { error?: number } }, code: num
     assert.equal(r.json?.error, code, JSON.stringify(r.json));
 };
 const BODY = { deviceClass: 'teste', supportedTypes: ['light'] };
-// The application of the nodes of the tests of node association, and the
-// prefix of the topics of its document.
-const NODE_APP = { serviceContextId: 'urn:tv30:service:n', appId: 'app-n' };
-const NODE_APP_DOC = `aop/${NODE_APP.serviceContextId}/${NODE_APP.appId}/doc`;
 // The negotiated version, as the edge passes it on.
 const V100 = { 'X-TV30-API-Version': '100.0' };
 
@@ -516,93 +509,6 @@ test('2.0 (C.4.4): registro do associado tem a identidade da aplicacao em execuc
     expectError(await call('POST', '/', BODY, { 'X-TV30-Client-Class': 'associated' }), 107);
 });
 
-test('mensagem do dispositivo que nao e JSON ou nao tem a forma esperada e descartada, sem derrubar o processo; a seguinte e tratada', async () => {
-    const devPort = await freePort();
-    portRange(devPort);
-    const r = await call('POST', '/', BODY);
-    assert.equal(r.status, 200, JSON.stringify(r.json));
-    const handle = r.json.handle;
-    const device = manager.getDeviceByHandle(handle)!;
-    device.setNode({ id: 'n', type: 'media', mimeType: 'light', device: handle }, NODE_APP);
-    const ws = await connects(r.json.url);
-    ws.send('{"transition": ');
-    ws.send('{"outra": 1}');
-    ws.send('nao e json');
-    const transition = { nodeId: 'n', appId: NODE_APP.appId, eventType: 'presentation', transition: 'starts' };
-    ws.send(JSON.stringify(transition));
-    const notified = () => published.some(([t, m]) => t === `${NODE_APP_DOC}/n/presentationEvent/eventNotification` && m === 'starts');
-    await waitForCondition(notified);
-    ws.close();
-    await waitForCondition(() => manager.getDeviceByHandle(handle) === undefined);
-});
-
-test('interfaces do no que nao sao JSON ou nao sao lista: descartadas, sem derrubar o processo', async () => {
-    const devPort = await freePort();
-    portRange(devPort);
-    const r = await call('POST', '/', BODY);
-    assert.equal(r.status, 200, JSON.stringify(r.json));
-    const device = manager.getDeviceByHandle(r.json.handle)!;
-    device.setNode({ id: 'n', type: 'media', mimeType: 'light', device: r.json.handle }, NODE_APP);
-    assert.doesNotThrow(() => deliver(`${NODE_APP_DOC}/n/interfaces`, '[{"id": '));
-    assert.doesNotThrow(() => deliver(`${NODE_APP_DOC}/n/interfaces`, '{}'));
-    assert.equal((await call('DELETE', `/${r.json.handle}`)).status, 200);
-});
-
-test('no desassociado do dispositivo: os tratadores dos topicos do no sao removidos, tambem o de propriedade cujo valor nao chegou', async () => {
-    const devPort = await freePort();
-    portRange(devPort);
-    const r = await call('POST', '/', BODY);
-    assert.equal(r.status, 200, JSON.stringify(r.json));
-    const device = manager.getDeviceByHandle(r.json.handle)!;
-    const prefix = `${NODE_APP_DOC}/m`;
-    device.setNode({ id: 'm', type: 'media', mimeType: 'light', device: r.json.handle }, NODE_APP);
-    const interfaces = [{ id: 'p', type: 'property' }, { id: 'q', type: 'property' }];
-    deliver(`${prefix}/interfaces`, JSON.stringify(interfaces));
-    assert.ok(topicHandlers.has(`${prefix}/p/attributionEvent/value`));
-    deliver(`${prefix}/p/attributionEvent/value`, '1');
-    assert.equal(topicHandlers.has(`${prefix}/p/attributionEvent/value`), false, 'valor recebido: tratador removido');
-    device.removeNode();
-    const left = [...topicHandlers.keys()].filter(t => t.startsWith(`${prefix}/`));
-    assert.deepEqual(left, []);
-    assert.equal((await call('DELETE', `/${r.json.handle}`)).status, 200);
-});
-
-test('nos do documento lidos de app:doc-nodes no inicio da aplicacao, ligados ao dispositivo que nomeiam, sem os do dispositivo base; liberados no fim dela, nao no de outra', async () => {
-    const devPort = await freePort();
-    portRange(devPort);
-    const r = await call('POST', '/', BODY);
-    assert.equal(r.status, 200, JSON.stringify(r.json));
-    const handle = r.json.handle;
-    const nodes = [
-        { id: 'ctx', type: 'context' },
-        { id: 'ctx.painel', type: 'media', mimeType: 'light', src: 'media/painel.svg' },
-        { id: 'ctx.efeito', type: 'media', mimeType: 'light', device: handle },
-        { id: 'ctx.video', type: 'media', mimeType: 'video/mp4', device: handle },
-    ];
-    store.set(`app:doc-nodes:${NODE_APP.serviceContextId}`, { [NODE_APP.appId]: JSON.stringify(nodes) });
-    const STATE = 'aop/application-lifecycle-manager/application-state';
-    deliver(STATE, JSON.stringify({ ...NODE_APP, origin: 'http://app-n', state: 'started' }));
-    const prefix = `${NODE_APP_DOC}/ctx/efeito`;
-    await waitForCondition(() => topicHandlers.has(`${prefix}/preparationEvent/actionNotification`));
-    assert.equal(topicHandlers.has(`${NODE_APP_DOC}/ctx/video/interfaces`), false, 'tipo nao suportado: no nao ligado');
-    assert.equal(topicHandlers.has(`${NODE_APP_DOC}/ctx/painel/interfaces`), false, 'no do dispositivo base: nao ligado');
-    assert.deepEqual(manager.getDeviceByHandle(handle)!.getNodeApplication(), NODE_APP);
-
-    const ws = await connects(r.json.url);
-    const received = new Promise<string>(resolve => ws.once('message', data => resolve(data.toString())));
-    deliver(`${prefix}/preparationEvent/actionNotification`, 'start');
-    assert.deepEqual(JSON.parse(await received), { nodeId: 'ctx.efeito', appId: NODE_APP.appId, type: 'light' });
-
-    deliver(STATE, JSON.stringify({ serviceContextId: 'urn:tv30:service:outro', appId: 'outra', origin: 'http://outra', state: 'ended' }));
-    assert.ok(topicHandlers.has(`${prefix}/preparationEvent/actionNotification`), 'fim de outra aplicacao nao libera o no');
-    deliver(STATE, JSON.stringify({ ...NODE_APP, origin: 'http://app-n', state: 'ended' }));
-    await waitForCondition(() => manager.getDeviceByHandle(handle)!.getNodeApplication() === undefined);
-    assert.equal([...topicHandlers.keys()].some(t => t.startsWith(`${prefix}/`)), false);
-    store.delete(`app:doc-nodes:${NODE_APP.serviceContextId}`);
-    ws.close();
-    await waitForCondition(() => manager.getDeviceByHandle(handle) === undefined);
-});
-
 async function waitForCondition(condition: () => boolean, timeoutMs = 2000): Promise<void> {
     const start = Date.now();
     while (!condition()) {
@@ -619,7 +525,8 @@ test('classe sensory-effect: aviso ao gestor no registro, na conexao e no descad
     assert.equal(r.status, 200, JSON.stringify(r.json));
     const handle: string = r.json.handle;
     const notice = (event: string, connected: boolean) => [`${RELAY_ROOT}/registry`, JSON.stringify({ event, handle, apiVersion: '2.0', connected })];
-    assert.deepEqual(published, [notice('registered', false)]);
+    const notices = () => published.filter(([t]) => t === `${RELAY_ROOT}/registry`);
+    assert.deepEqual(notices(), [notice('registered', false)]);
 
     const ws = new WebSocket(r.json.url);
     const received: string[] = [];
@@ -628,8 +535,8 @@ test('classe sensory-effect: aviso ao gestor no registro, na conexao e no descad
         ws.once('open', () => resolve());
         ws.once('error', reject);
     });
-    await waitFor(() => published.length === 2);
-    assert.deepEqual(published[1], notice('updated', true));
+    await waitFor(() => notices().length === 2);
+    assert.deepEqual(notices()[1], notice('updated', true));
 
     // Table A.44 goes to the manager; what is not a JSON object does not.
     const capabilities = JSON.stringify({ type: 'WindType', capabilities: [{ name: 'location', value: 'center' }] });
@@ -647,10 +554,67 @@ test('classe sensory-effect: aviso ao gestor no registro, na conexao e no descad
     assert.deepEqual(received, [request]);
 
     assert.equal((await call('DELETE', `/${handle}`)).status, 200);
-    assert.deepEqual(published[published.length - 1], notice('cancelled', false));
+    assert.deepEqual(notices()[notices().length - 1], notice('cancelled', false));
     assert.equal(topicHandlers.has(`${RELAY_ROOT}/${handle}/to-device`), false, 'o repasse ao dispositivo termina com o registro');
     ws.close();
 
     await manager.clearStoredRegistry();
-    assert.deepEqual(published[published.length - 1], [`${RELAY_ROOT}/registry`, JSON.stringify({ event: 'cleared', apiVersion: '2.0' })]);
+    assert.deepEqual(published[published.length - 1], ['aop/remote-devices/cleared', JSON.stringify({ event: 'cleared', apiVersion: '2.0' })]);
+});
+
+test('outra classe: aviso de registro e eventos remote-device no topico da classe, com o handle como deviceId; repasse nos dois sentidos', async () => {
+    const devPort = await freePort();
+    portRange(devPort);
+    published.length = 0;
+    const r = await call('POST', '/', { deviceClass: 'ncl-360-vr', supportedTypes: ['application/x-ncl360'] });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    const handle: string = r.json.handle;
+    const event = (eventType: string, sequence: number) => [`${NCL_ROOT}/events`, JSON.stringify({
+        eventType, classId: 'ncl-360-vr', deviceId: handle, sequence, handle, apiVersion: '2.0',
+    })];
+    const events = () => published.filter(([t]) => t === `${NCL_ROOT}/events`);
+    assert.deepEqual(events(), [], 'registro sem conexao nao torna o dispositivo disponivel');
+    assert.ok(published.some(([t]) => t === `${NCL_ROOT}/registry`));
+
+    const ws = await connects(r.json.url);
+    const received: string[] = [];
+    ws.on('message', (m) => received.push(m.toString()));
+    await waitFor(() => events().length === 1);
+    assert.deepEqual(events(), [event('available', 1)]);
+
+    const transition = JSON.stringify({ nodeId: 'n', appId: 'a', eventType: 'presentation', transition: 'starts' });
+    ws.send(transition);
+    await waitFor(() => published.some(([t]) => t === `${NCL_ROOT}/${handle}/from-device`));
+    assert.deepEqual(published.filter(([t]) => t.endsWith('/from-device')), [[`${NCL_ROOT}/${handle}/from-device`, transition]]);
+
+    const action = JSON.stringify({ nodeId: 'n', appId: 'a', eventType: 'presentation', action: 'start' });
+    deliver(`${NCL_ROOT}/${handle}/to-device`, action);
+    await waitFor(() => received.length === 1);
+    assert.deepEqual(received, [action]);
+
+    assert.equal((await call('DELETE', `/${handle}`)).status, 200);
+    assert.deepEqual(events(), [event('available', 1), event('unavailable', 2)]);
+    assert.equal(topicHandlers.has(`${NCL_ROOT}/${handle}/to-device`), false);
+    ws.close();
+});
+
+test('troca de classe com o dispositivo conectado: unavailable na classe antiga, available na nova, e o repasse muda de classe', async () => {
+    const devPort = await freePort();
+    portRange(devPort);
+    const r = await call('POST', '/', { deviceClass: 'ncl-360-vr', supportedTypes: [] });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    const handle: string = r.json.handle;
+    const ws = await connects(r.json.url);
+    await waitFor(() => published.some(([t, m]) => t === `${NCL_ROOT}/events` && JSON.parse(m).handle === handle));
+    published.length = 0;
+    assert.equal((await call('POST', `/${handle}`, { deviceClass: 'outra', supportedTypes: [] })).status, 200);
+    const eventsOf = (root: string) => published
+        .filter(([t, m]) => t === `${root}/events` && JSON.parse(m).handle === handle)
+        .map(([, m]) => JSON.parse(m).eventType);
+    assert.deepEqual(eventsOf(NCL_ROOT), ['unavailable']);
+    assert.deepEqual(eventsOf('aop/remote-devices/outra'), ['available']);
+    assert.equal(topicHandlers.has(`${NCL_ROOT}/${handle}/to-device`), false);
+    assert.ok(topicHandlers.has(`aop/remote-devices/outra/${handle}/to-device`));
+    assert.equal((await call('DELETE', `/${handle}`)).status, 200);
+    ws.close();
 });

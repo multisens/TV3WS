@@ -1,21 +1,27 @@
 import { WebSocketServer } from 'ws';
 import logger from '../../logger';
 import * as redisFunctions from '../../redis-functions';
-import { Application, associatedIdOf, onAssociatedEnded, onAssociatedStarted } from '../associated-app';
+import { onAssociatedEnded } from '../associated-app';
 import { onClientBlocked } from '../client-revocation';
-import { readDocNodes } from '../doc-nodes';
-import { registrationChanged, registrationsCleared, relayFromDevice } from '../sensory-effect-relay';
+import {
+    publishAvailability, registrationChanged, registrationsCleared, relayFromDevice,
+} from '../remote-device-relay';
 import RemoteDevice from './remote-device';
 
 // The registry lives in the memory of the process, with the WebSockets; each
 // registration is projected whole in remote-device:{handle}, through
 // redis-functions, and the projection is cleared on boot. After each stored
-// change, the registration is told to the sensory effect relay.
+// change, the registration is told to the remote device relay, and each
+// device that joins or leaves the connected devices of a class is published
+// as an event of the remote-device event class, with the handle as its
+// deviceId.
 
 const API_VERSION = '2.0';
 
 const devices = new Map<string, RemoteDevice>();
 const handlesByClass = new Map<string, string[]>();
+// Sequence number of each class, incremented at each event of the class.
+const sequenceByClass = new Map<string, number>();
 
 // Boot task (server.ts, on the first 'ready' of Redis).
 export async function clearStoredRegistry(): Promise<void> {
@@ -59,6 +65,10 @@ export async function updateRemoteDevice(handle: string, deviceClass: string, su
     }
     await storeDevice(device);
     announceDevice(device);
+    if (currentClass !== previousClass && device.isConnected()) {
+        notifyAvailability('unavailable', previousClass, handle);
+        notifyAvailability('available', currentClass, handle);
+    }
     return true;
 }
 
@@ -80,6 +90,9 @@ export async function removeRemoteDevice(handle: string): Promise<boolean> {
 
     devices.delete(handle);
     handlesByClass.set(deviceClass, (handlesByClass.get(deviceClass) ?? []).filter(h => h !== handle));
+    if (device.isConnected()) {
+        notifyAvailability('unavailable', deviceClass, handle);
+    }
     device.terminate();
     logger.info(`Remote device ${handle} unregistered.`);
     registrationChanged(API_VERSION, handle, undefined);
@@ -117,9 +130,15 @@ async function storeDevice(device: RemoteDevice): Promise<void> {
     await redisFunctions.writeRemoteDevice(device.getHandle(), deviceRecord(device));
 }
 
-// Tells the registration, as stored, to the sensory effect relay; also
-// called by the device when its WebSocket connects.
-export function announceDevice(device: RemoteDevice): void {
+// Called by the device when its WebSocket connects: the registration is
+// told to the relay and the device joins the connected ones of its class.
+export function deviceConnected(device: RemoteDevice): void {
+    announceDevice(device);
+    notifyAvailability('available', device.getClass(), device.getHandle());
+}
+
+// Tells the registration, as stored, to the remote device relay.
+function announceDevice(device: RemoteDevice): void {
     registrationChanged(API_VERSION, device.getHandle(), {
         deviceClass: device.getClass(),
         connected: device.isConnected(),
@@ -127,8 +146,7 @@ export function announceDevice(device: RemoteDevice): void {
     });
 }
 
-// Relays a message of the WebSocket of the device, if it is of the
-// sensory-effect class.
+// Relays a message of the WebSocket of the device.
 export function relayDeviceMessage(handle: string, message: string): void {
     relayFromDevice(API_VERSION, handle, message);
 }
@@ -142,35 +160,14 @@ function deviceRecord(device: RemoteDevice): Record<string, string> {
     };
 }
 
-// The nodes of the document of the application that starts, read from
-// app:doc-nodes, each one associated to the device it names, if the device
-// supports its type; the nodes of a previous application are released.
-async function onApplicationStarted(application: Application): Promise<void> {
-    const nodes = await readDocNodes(application.serviceContextId, application.appId);
-    for (const device of devices.values()) {
-        if (device.getNodeApplication() !== undefined) {
-            device.removeNode();
-        }
-    }
-    for (const node of nodes) {
-        if (node.device === undefined || node.mimeType === undefined) {
-            continue;
-        }
-        const device = devices.get(node.device);
-        if (device?.support(node.mimeType)) {
-            device.setNode(node, application);
-        }
-    }
-}
-
-// Releases the nodes of the application that ends.
-function onApplicationEnded(associatedId: string): void {
-    for (const device of devices.values()) {
-        const application = device.getNodeApplication();
-        if (application !== undefined && associatedIdOf(application) === associatedId) {
-            device.removeNode();
-        }
-    }
+// Increments the sequence number of the class and publishes the event
+// (C.6.15.6, Table C.X5).
+function notifyAvailability(eventType: 'available' | 'unavailable', deviceClass: string, handle: string): void {
+    const sequence = (sequenceByClass.get(deviceClass) ?? 0) + 1;
+    sequenceByClass.set(deviceClass, sequence);
+    publishAvailability({
+        eventType, classId: deviceClass, deviceId: handle, sequence, handle, apiVersion: API_VERSION,
+    });
 }
 
 // Without an API to answer, a storage failure of the release goes to the
@@ -181,7 +178,5 @@ function releaseClientLogged(clientId: string): void {
     });
 }
 
-onAssociatedStarted(onApplicationStarted);
-onAssociatedEnded(onApplicationEnded);
 onAssociatedEnded(releaseClientLogged);
 onClientBlocked(releaseClientLogged);

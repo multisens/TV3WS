@@ -6,7 +6,6 @@ type Handler = (m: string, t?: string) => void | Promise<void>;
 export const TOPICS = {
     current_user: 'aop/currentUser',
     current_service: 'aop/currentService',
-    app_doc: 'aop/:serviceId/:appId/doc',
 };
 
 export function createFakeMqtt() {
@@ -27,9 +26,6 @@ export function createFakeMqtt() {
         },
         publish(t: string, m: string): void {
             published.push([t, m]);
-        },
-        parseTopic(topic: string, params: Record<string, string>) {
-            return topic.split('/').map(p => (p.startsWith(':') && p.substring(1) in params ? params[p.substring(1)] : p)).join('/');
         },
     };
     const client = {

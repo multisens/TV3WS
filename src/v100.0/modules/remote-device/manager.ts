@@ -5,14 +5,18 @@ import { positiveIntFromEnv } from '../../../util';
 import logger from '../../../logger';
 import {
     CLOSE_CLOSED_BY_DEVICE, CLOSE_DEVICE_UNAVAILABLE, CLOSE_REFUSED_BY_DEVICE, CLOSE_SESSION_LIMIT_REACHED,
-    CloseSession, parseDeviceMessage, parseJson, sendAndClose, SessionEnded, SessionRefused, SessionStateNotice,
+    CloseSession, parseDeviceMessage, parseJson, sendAndClose, SessionClientType, SessionEnded, SessionRefused,
+    SessionStateNotice,
 } from './messages';
-import { onAssociatedEnded } from '../../../modules/associated-app';
+import { currentAssociatedId, onAssociatedEnded } from '../../../modules/associated-app';
 import { onClientBlocked } from '../../../modules/client-revocation';
 import { listeners } from '../notifications/listeners';
-import { relayFromDevice } from '../../../modules/sensory-effect-relay';
+import { publishAvailability, relayFromDevice, SENSORY_EFFECT_CLASS } from '../../../modules/remote-device-relay';
 import { API_VERSION, projectRegistry } from './projection';
 import Registry, { SENSORY_EFFECT_MANAGER_ID, Session } from './registry';
+
+// Who talks, in the logs, for the Ginga-NCL application
+const REMOTE_DEVICE_MANAGER_ID = 'ginga-ncl-remote-device-manager';
 
 // Entry point identified by a token in the URL path: the one of the device
 // (C.6.15.2) or the local one of a local client for the device (C.6.15.5)
@@ -149,25 +153,60 @@ class RegistryManager {
         this.open(registry, opened);
     }
 
-    // C.6.15.4 and C.6.15.5: a message of aop-sensory-effect-manager for the
-    // device. Its first message forms its session, or gets the refusal of
-    // C.6.15.5 on the topic of the messages of the device; a message of a
-    // suspended session is discarded; the others go to the device in the
-    // envelope of Table C.X2. Returns false if the device is not connected
-    public sendFromManager(registry: Registry, text: string): boolean {
+    // C.6.15.4 and C.6.15.5: a message for the device that comes through
+    // the broker: of aop-sensory-effect-manager, for the sensory-effect
+    // class, or, for the other classes, of the running Ginga-NCL
+    // application, as an associated local client, for which
+    // ginga-ncl-remote-device-manager talks. Returns false if the device is
+    // not connected
+    public sendFromBroker(registry: Registry, text: string): boolean {
+        if (registry.getDeviceClass() === SENSORY_EFFECT_CLASS) {
+            return this.sendAs(registry, text, SENSORY_EFFECT_MANAGER_ID, 'sensoryEffectManager');
+        }
+        void this.sendFromApplication(registry, text);
+        return registry.isConnected();
+    }
+
+    // The running application, read at each message, is the client of the
+    // session; without one, or once the registration is removed, the
+    // message is discarded
+    protected async sendFromApplication(registry: Registry, text: string): Promise<void> {
+        let clientId: string | undefined;
+        try {
+            clientId = await currentAssociatedId();
+        } catch (err) {
+            discarded('client', REMOTE_DEVICE_MANAGER_ID, `running application not read: ${(err as Error).message}`);
+            return;
+        }
+        if (clientId === undefined) {
+            discarded('client', REMOTE_DEVICE_MANAGER_ID, 'no application running');
+            return;
+        }
+        if (this.registryByHandle.get(registry.handle) !== registry) {
+            return;
+        }
+        this.sendAs(registry, text, clientId, 'associated');
+    }
+
+    // The first message of the client forms its session, or gets the
+    // refusal of C.6.15.5 on the topic of the messages of the device; a
+    // message of a suspended session is discarded; the others go to the
+    // device in the envelope of Table C.X2. Returns false if the device is
+    // not connected
+    protected sendAs(registry: Registry, text: string, clientId: string, clientType: SessionClientType): boolean {
         const message = parseJson(text);
         if (message === undefined) {
-            discarded('client', SENSORY_EFFECT_MANAGER_ID, 'not JSON');
+            discarded('client', clientId, 'not JSON');
             return registry.isConnected();
         }
-        let session = registry.getSession(SENSORY_EFFECT_MANAGER_ID);
+        let session = registry.getSession(clientId);
         if (!session) {
-            const refusal = refusalOf(registry, SENSORY_EFFECT_MANAGER_ID);
+            const refusal = refusalOf(registry, clientId);
             if (refusal) {
                 relayFromDevice(API_VERSION, registry.handle, JSON.stringify(refusal));
                 return registry.isConnected();
             }
-            session = registry.addManagerSession();
+            session = registry.addBrokerSession(clientId, clientType);
             this.open(registry, session);
         }
         if (session.state === 'suspended') {
@@ -320,9 +359,9 @@ class RegistryManager {
     }
 
     // C.4.4: releases the resources of the client: removes the registrations
-    // it made, ends its communication sessions, closing its connections
-    // without a message, and removes its local entry points and its
-    // notification listeners
+    // it made, ends its communication sessions, also the ones through the
+    // broker, closing its connections without a message, and removes its
+    // local entry points and its notification listeners
     public releaseClient(clientId: string): void {
         for (const registry of [...this.registryByHandle.values()]) {
             if (registry.registeredBy === clientId) {
@@ -331,12 +370,13 @@ class RegistryManager {
         }
         for (const registry of this.registryByHandle.values()) {
             const session = registry.getSession(clientId);
-            if (session?.peer.kind !== 'client') {
+            if (!session) {
                 continue;
             }
-            const ws = session.peer.ws;
             this.closeSession(registry, session);
-            ws.close();
+            if (session.peer.kind === 'client') {
+                session.peer.ws.close();
+            }
         }
         this.removeClientEntryPoints(clientId);
         listeners.removeClientListeners(clientId);
@@ -368,7 +408,7 @@ class RegistryManager {
 
     // Table C.X5: increments the sequence number of the class of the
     // registry and delivers the event to the listeners of the remote-device
-    // event class, unfiltered or filtered by that class
+    // event class, unfiltered or filtered by that class, and to the broker
     protected notify(eventType: EventType, registry: Registry): void {
         const deviceClass = registry.getDeviceClass();
         const sequence = this.getSequence(deviceClass) + 1;
@@ -378,14 +418,15 @@ class RegistryManager {
         listeners.publish(REMOTE_DEVICE_EVENT_CLASS, event, (params) => {
             return params.classId === undefined || params.classId === deviceClass;
         });
+        publishAvailability({ ...event, handle: registry.handle, apiVersion: API_VERSION });
     }
 
     // Enqueues the projection in Redis of the registry of the handle, after
     // the change in memory
     protected project(handle: string): void {
         const current = () => this.registryByHandle.get(handle);
-        const sendFromManager = (registry: Registry, message: string) => this.sendFromManager(registry, message);
-        projectRegistry(handle, current, sendFromManager);
+        const sendFromBroker = (registry: Registry, message: string) => this.sendFromBroker(registry, message);
+        projectRegistry(handle, current, sendFromBroker);
     }
 
     // Tells the device the new session (Table C.X3) and projects the registry
@@ -545,8 +586,8 @@ function refusalOf(registry: Registry, clientId: string): SessionRefused | undef
 }
 
 // Delivers to the peer of the session a message of the device or of
-// TV 3.0 WebServices: to the local client on its connection, to
-// aop-sensory-effect-manager on the topic of the messages of the device
+// TV 3.0 WebServices: to the local client on its connection, to the peer
+// through the broker on the topic of the messages of the device
 function deliver(registry: Registry, session: Session, message: unknown): void {
     const text = JSON.stringify(message);
     if (session.peer.kind === 'client') {
