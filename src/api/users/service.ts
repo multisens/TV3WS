@@ -204,11 +204,17 @@ async function getUserAttributes(uuid: string, scidParam: string | undefined, qu
         if (value === null) {
             throw new ApiError(305, `attribute ${atname} does not exist`);
         }
+        if (fromBroadcaster !== null) {
+            await redisFunctions.privateDataTouch(uuid, scid);
+        }
         return { kind: 'text', value };
     }
 
     const basics = await readBasicAttributes(uuid);
     const broadcaster = await readBroadcasterAttributes(uuid, scid);
+    if (Object.keys(broadcaster).length > 0) {
+        await redisFunctions.privateDataTouch(uuid, scid);
+    }
     return { kind: 'json', attrs: { ...basics, ...broadcaster } };
 }
 

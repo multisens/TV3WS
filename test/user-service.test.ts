@@ -167,6 +167,19 @@ test('a unica escrita da sessao e a do C.6.14.4, por FCALL (tv30_session_user)',
     assert.deepEqual(fake.fcalls, [['tv30_session_user', U1]]);
 });
 
+test('C.6.14.2: ler atributo de emissora registra o ultimo acesso aos dados privados; ler so os basicos, nao', async () => {
+    seedProfiles('svc-a');
+    fake.fcalls.length = 0;
+    assert.equal((await call('GET', `/svc-a/users/${U1}?attribute=nickname`)).status, 200);
+    assert.deepEqual(fake.fcalls, []);
+    await call('POST', `/svc-a/users/${U1}`, { cor: 'azul' });
+    fake.fcalls.length = 0;
+    assert.equal((await call('GET', `/svc-a/users/${U1}?attribute=cor`)).text, 'azul');
+    assert.equal((await call('GET', `/svc-a/users/${U1}`)).json?.cor, 'azul');
+    assert.deepEqual(fake.fcalls.map((args: string[]) => args.slice(0, 3)),
+        [['tv30_private_data_touch', U1, 'svc-a'], ['tv30_private_data_touch', U1, 'svc-a']]);
+});
+
 test('C.6.14.5 pela funcao tv30_broadcaster_attributes: grava, vazio remove, resposta com o alterado', async () => {
     seedProfiles('svc-a');
     fake.fcalls.length = 0;

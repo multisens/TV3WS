@@ -1,7 +1,8 @@
 import redis from './redis-client';
 
 // The only write point of tv3ws to session:current-user, client:*, clients:*,
-// user:{id}:broadcaster-attrs:{scid}, remote-device:{handle} and
+// user:{id}:broadcaster-attrs:{scid}, user:{id}:private-data-access,
+// remote-device:{handle} and
 // v100.0:remote-device:{handle}: FCALL of the tv30 functions, which check the
 // schema and write atomically; data outside the schema gives a TV30SCHEMA
 // error and nothing is written.
@@ -24,6 +25,13 @@ export function sessionUser(id: string): Promise<unknown> {
 // on the result. Returns the number of fields changed.
 export async function broadcasterAttributes(id: string, scid: string, attributes: Record<string, string>): Promise<number> {
     return Number(await fcall('tv30_broadcaster_attributes', [id, scid, ...fieldPairs(attributes)]));
+}
+
+// Records a read of the broadcaster attributes of the profile in the
+// service context (ABNT NBR 25608, 10.3.3). Returns 1 if there are any, 0
+// otherwise.
+export async function privateDataTouch(id: string, scid: string): Promise<number> {
+    return Number(await fcall('tv30_private_data_touch', [id, scid, String(Date.now())]));
 }
 
 // client:{id}: adds or replaces fields (class, refreshToken, accessToken).

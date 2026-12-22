@@ -168,6 +168,13 @@ export function createFakeRedis(): FakeRedis {
             }
             return Object.keys(requested).length;
         },
+        tv30_private_data_touch: ([id, scid, instant]) => {
+            if (!hash(`user:${id}:broadcaster-attrs:${scid}`)) {
+                return 0;
+            }
+            ops.hset(`user:${id}:private-data-access`, scid, instant);
+            return 1;
+        },
         tv30_client_write: ([id, ...a]) => {
             ops.hset(`client:${id}`, pairsOf(a));
             return 1;
